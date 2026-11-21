@@ -12,7 +12,7 @@ ChaosQA is a two-mode autonomous QA and self-healing agent:
 - **Browser Automation:** `playwright==1.65.2` (Chromium only)
 - **Database:** PostgreSQL via `psycopg[binary]` (Psycopg 3) — local Docker Postgres 16 for dev, Neon Free Tier for Cloud Run
 - **LLM Client:** Plain `httpx` calling OpenRouter (`https://openrouter.ai/api/v1/chat/completions`)
-  - **Locked Model (all nodes):** Gemini 3.8 Flash (`$0.75` input / `$3.75` output per 1M tokens) via `OPENROUTER_MODEL` env var. *Verify the exact OpenRouter model slug via OpenRouter's `/api/v1/models` endpoint during Milestone 1 and lock it in `.env.example`.*
+  - **Locked Model (all nodes):** Gemini 3.8 Flash (`google/gemini-3.8-flash`, `$0.825` input / `$4.125` output per 1M tokens on OpenRouter as of Nov 2026) via `OPENROUTER_MODEL` env var. Track spend using OpenRouter's explicit `usage.cost` field (`"usage": {"include": true}`), falling back to token-rate calculation only if `usage.cost` is absent.
 - **Frontend UI:** Single-page dashboard in plain HTML + Tailwind CDN + modular Vanilla JS served directly by FastAPI (`StaticFiles` / `FileResponse`). Zero frontend build step, zero React/HTMX.
 - **Container & Deployment:** Single Docker image based on `mcr.microsoft.com/playwright/python` (pin exact `v1.65.2-*` tag verified on pull). Deployed to Google Cloud Run via a single `gcloud run deploy` command in `justfile` (no Terraform).
 
@@ -70,3 +70,5 @@ chaosqa/
 - Build strictly in milestone order (`docs/roadmap.md`). Do not jump to Mode 2 (Fixer/Verifier) until Mode 1 (Explorer + Reproducer) passes its eval gate.
 - After completing each milestone, run `pytest demo_target/tests` and `pytest backend/tests` and verify acceptance criteria before moving on.
 - Keep `demo_target/` copied and initialized as a standalone git repo under `/tmp/demo_target_repo` at runtime so `git worktree` operates cleanly without dirtying the main repo.
+- **Collaborative Handoff:** At the end of every task, briefly report key implementation decisions made, explicitly flag any suboptimal decisions or compromises forced by constraints, and list concrete user actions required (e.g., `.env` values, external accounts, deploys) to proceed to the next step.
+- **Atomic Commits:** Split work into small, logical, conventional commits (e.g., infra, target app, backend, tests/docs) rather than one massive commit. Do not push to remote unless asked.

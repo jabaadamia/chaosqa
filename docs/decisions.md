@@ -13,7 +13,7 @@
 - **Rationale:** Cuts input tokens by ~10x (2k–4k vs 50k+), keeps full runs around $0.08–$0.12, and produces role-based locators (`get_by_role`) that rarely flake.
 
 ## ADR-004: Single Locked Model (Gemini 3.8 Flash) via Plain `httpx` to OpenRouter
-- **Decision:** Use Gemini 3.8 Flash (`$0.75 / $3.75` per 1M tokens) across all nodes via plain `httpx` calls to OpenRouter, identical in dev evals and demo.
+- **Decision:** Use Gemini 3.8 Flash (`google/gemini-3.8-flash`, `$0.825 / $4.125` per 1M tokens on OpenRouter) across all nodes via plain `httpx` calls to OpenRouter, identical in dev evals and demo, tracking spend from OpenRouter's explicit `usage.cost` field (with token-rate fallback).
 - **Rationale:** Stronger coding/JSON reliability than older Flash models at virtually the same per-run cost (~$0.08–$0.12). Locking one model eliminates demo-day prompt/schema regressions caused by swapping models late. Zero SDK bloat and exact USD tracking.
 
 ## ADR-005: Plain HTML + Tailwind CDN + Vanilla JS Served by FastAPI
