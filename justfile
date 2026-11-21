@@ -5,10 +5,30 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Start local Postgres and run ChaosQA FastAPI server with reload
+# Start local Postgres (--wait) and run ChaosQA with auto-reload; stops Postgres on Ctrl+C
 dev:
-    docker compose up -d postgres
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'echo "Stopping local Postgres..."; docker compose stop postgres >/dev/null 2>&1 || true' EXIT
+    docker compose up -d --wait postgres
     uv run uvicorn backend.app.main:app --host 0.0.0.0 --port 8080 --reload
+
+# Build and run the full containerized stack (app + Postgres) in the foreground
+up:
+    docker compose up --build
+
+# Stop and remove Docker Compose containers (preserves Postgres data volume)
+down:
+    docker compose down
+
+# Stop containers, wipe Postgres volume, and clear /tmp demo_target runtime files
+clean:
+    docker compose down -v
+    rm -rf /tmp/demo_target_repo /tmp/demo_target_live.db
+
+# Tail Docker Compose logs
+logs:
+    docker compose logs -f
 
 # Run demo_target baseline tests and backend Tier 1/2 tests
 test:
