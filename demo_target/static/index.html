@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tbilisi Brew &amp; Gear — Specialty Coffee &amp; Georgian Tea</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-stone-50 text-stone-900 min-h-screen">
+  <header class="bg-stone-900 text-amber-50 border-b border-stone-800">
+    <div class="max-w-6xl mx-auto px-4 py-5 flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight">Tbilisi Brew &amp; Gear</h1>
+        <p class="text-sm text-amber-200/90">თბილისის ყავა და ჩაი — Small-batch roasts &amp; handmade brewing gear</p>
+      </div>
+      <div class="flex items-center gap-3 text-sm">
+        <span id="cart-badge" class="bg-amber-600 text-white px-3 py-1 rounded-full font-medium">
+          Cart: 0 items
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
+    <!-- Catalog -->
+    <section aria-label="Product Catalog" class="lg:col-span-2 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-semibold text-stone-800">Featured Roasts &amp; Gear</h2>
+        <span class="text-xs text-stone-500">Valid promo codes: TBILISI10, BREW20</span>
+      </div>
+      <div id="product-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
+    </section>
+
+    <!-- Cart & Checkout -->
+    <aside aria-label="Shopping Cart" class="bg-white rounded-xl shadow-sm border border-stone-200 p-5 h-fit space-y-5">
+      <h2 class="text-lg font-semibold text-stone-800 border-b border-stone-100 pb-3">Your Cart</h2>
+
+      <div id="status-banner" role="status" class="hidden rounded-lg px-3 py-2 text-sm"></div>
+
+      <div id="cart-items" class="space-y-3">
+        <p class="text-sm text-stone-500">Your cart is empty.</p>
+      </div>
+
+      <!-- Promo Code Form -->
+      <form id="promo-form" class="pt-3 border-t border-stone-100 space-y-2">
+        <label for="promo-input" class="block text-xs font-medium text-stone-600 uppercase tracking-wide">
+          Promo Code
+        </label>
+        <div class="flex gap-2">
+          <input
+            id="promo-input"
+            name="promo"
+            type="text"
+            placeholder="Enter code (e.g. TBILISI10)"
+            aria-label="Promo code"
+            class="flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-600"
+          />
+          <button
+            id="apply-promo-btn"
+            type="submit"
+            class="bg-stone-800 hover:bg-stone-700 text-white px-3 py-2 rounded-lg text-sm font-medium"
+          >
+            Apply Promo
+          </button>
+        </div>
+      </form>
+
+      <!-- Totals -->
+      <dl class="pt-3 border-t border-stone-100 space-y-1.5 text-sm">
+        <div class="flex justify-between text-stone-600">
+          <dt>Subtotal</dt>
+          <dd id="cart-subtotal">0.00 ₾</dd>
+        </div>
+        <div class="flex justify-between text-emerald-700">
+          <dt>Discount <span id="active-promo-label"></span></dt>
+          <dd id="cart-discount">-0.00 ₾</dd>
+        </div>
+        <div class="flex justify-between text-base font-bold text-stone-900 pt-2 border-t border-stone-100">
+          <dt>Total</dt>
+          <dd id="cart-total">0.00 ₾</dd>
+        </div>
+      </dl>
+
+      <button
+        id="checkout-btn"
+        type="button"
+        class="w-full bg-amber-600 hover:bg-amber-700 text-white font-semibold py-2.5 px-4 rounded-lg transition"
+      >
+        Checkout
+      </button>
+
+      <!-- Checkout Confirmation Panel -->
+      <section id="checkout-panel" aria-label="Checkout Confirmation" class="hidden pt-4 border-t border-stone-200 space-y-3">
+        <h3 class="text-sm font-semibold text-stone-800">Complete Your Order</h3>
+        <p id="checkout-preview" class="text-xs text-stone-600"></p>
+        <div class="space-y-2">
+          <label for="customer-name-input" class="block text-xs font-medium text-stone-600">
+            Customer Name
+          </label>
+          <input
+            id="customer-name-input"
+            type="text"
+            value="Nino Beridze"
+            aria-label="Customer name"
+            class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-600"
+          />
+        </div>
+        <button
+          id="place-order-btn"
+          type="button"
+          class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-semibold py-2.5 px-4 rounded-lg transition"
+        >
+          Place Order
+        </button>
+      </section>
+
+      <!-- Recent Orders -->
+      <section aria-label="Recent Orders" class="pt-4 border-t border-stone-100 space-y-2">
+        <h3 class="text-xs font-semibold uppercase tracking-wide text-stone-500">Recent Orders</h3>
+        <ul id="orders-list" class="space-y-1.5 text-xs text-stone-600">
+          <li class="text-stone-400">No orders placed yet.</li>
+        </ul>
+      </section>
+    </aside>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
