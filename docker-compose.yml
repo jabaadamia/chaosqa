@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-chaosqa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chaosqa}
+      POSTGRES_DB: ${POSTGRES_DB:-chaosqa}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chaosqa} -d ${POSTGRES_DB:-chaosqa}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-chaosqa}:${POSTGRES_PASSWORD:-chaosqa}@postgres:5432/${POSTGRES_DB:-chaosqa}
+      LANGGRAPH_STRICT_MSGPACK: "true"
+      APP_HOST: "0.0.0.0"
+      APP_PORT: "8080"
+      DEMO_TARGET_HOST: "0.0.0.0"
+      DEMO_TARGET_PORT: "8081"
+      DEMO_TARGET_REPO_PATH: "/tmp/demo_target_repo"
+      MANAGE_DEMO_TARGET: "true"
+    ipc: host
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+volumes:
+  postgres_data:
