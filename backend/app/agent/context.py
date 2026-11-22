@@ -16,8 +16,8 @@ class RunContext:
     """Non-serializable runtime dependencies injected into LangGraph nodes via closures."""
 
     run_id: str
-    driver: BrowserDriver
-    llm: OpenRouterClient
+    driver: BrowserDriver | None
+    llm: OpenRouterClient | None
     db: DatabaseManager | None
     events: RunEventBus
     settings: Settings
