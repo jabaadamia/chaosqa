@@ -164,3 +164,101 @@ async def test_eval_03_blackbox_bug_c_negative_quantity(live_demo_target: tuple[
     )
     assert verified, f"Expected REPRO_VERIFIED finding for Bug C, got: {result['findings']}"
     assert result["total_cost_usd"] < 0.10, f"Cost ${result['total_cost_usd']:.4f} exceeded $0.10"
+
+
+async def test_eval_04_whitebox_bug_a_red_to_green_hitl(
+    live_demo_target: tuple[str, int],
+    tmp_path: Path,
+) -> None:
+    """EVAL-04: White-Box Bug A full RED -> Patch -> GREEN + pytest green + pauses at interrupt(), cost < $0.15."""
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from backend.app.agent.graph import run_agent
+    from backend.app.agent.worktree import remove_worktree
+    from backend.app.main import BUNDLED_DEMO_TARGET_DIR, init_demo_target_repo
+
+    base_url, port = live_demo_target
+    repo_dir = init_demo_target_repo(BUNDLED_DEMO_TARGET_DIR, tmp_path / "repo_eval04")
+    settings = _live_settings(port)
+    events = RunEventBus()
+
+    class _MemDB:
+        checkpointer = MemorySaver()
+
+        async def update_run(self, *args, **kwargs):
+            return None
+
+        async def upsert_finding(self, *args, **kwargs):
+            return None
+
+    try:
+        result = await run_agent(
+            run_id="eval_04_wb_bug_a",
+            thread_id="thread_eval_04",
+            target_url=base_url,
+            settings=settings,
+            events=events,
+            db=_MemDB(),  # type: ignore[arg-type]
+            mode="whitebox",
+            repo_path=str(repo_dir),
+            goal="Test promo codes at checkout",
+        )
+        fixed = [f for f in result["findings"] if f["status"] == "fix_verified"]
+        print(
+            f"\n[EVAL-04] steps={result['step_count']} cost=${result['total_cost_usd']:.5f} "
+            f"fixed={len(fixed)} interrupt={'__interrupt__' in result}"
+        )
+        assert fixed, f"Expected FIX_VERIFIED finding for Bug A, got: {result['findings']}"
+        assert "__interrupt__" in result
+        assert result["total_cost_usd"] < 0.15
+    finally:
+        remove_worktree(repo_dir, Path("/tmp/chaosqa_wt_eval_04_wb_bug_a"))
+
+
+async def test_eval_05_whitebox_bug_c_red_to_green_hitl(
+    live_demo_target: tuple[str, int],
+    tmp_path: Path,
+) -> None:
+    """EVAL-05: White-Box Bug C full RED -> Patch -> GREEN + pytest green + pauses at interrupt(), cost < $0.15."""
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from backend.app.agent.graph import run_agent
+    from backend.app.agent.worktree import remove_worktree
+    from backend.app.main import BUNDLED_DEMO_TARGET_DIR, init_demo_target_repo
+
+    base_url, port = live_demo_target
+    repo_dir = init_demo_target_repo(BUNDLED_DEMO_TARGET_DIR, tmp_path / "repo_eval05")
+    settings = _live_settings(port)
+    events = RunEventBus()
+
+    class _MemDB:
+        checkpointer = MemorySaver()
+
+        async def update_run(self, *args, **kwargs):
+            return None
+
+        async def upsert_finding(self, *args, **kwargs):
+            return None
+
+    try:
+        result = await run_agent(
+            run_id="eval_05_wb_bug_c",
+            thread_id="thread_eval_05",
+            target_url=base_url,
+            settings=settings,
+            events=events,
+            db=_MemDB(),  # type: ignore[arg-type]
+            mode="whitebox",
+            repo_path=str(repo_dir),
+            goal="Test edge-case item quantities in cart",
+        )
+        fixed = [f for f in result["findings"] if f["status"] == "fix_verified"]
+        print(
+            f"\n[EVAL-05] steps={result['step_count']} cost=${result['total_cost_usd']:.5f} "
+            f"fixed={len(fixed)} interrupt={'__interrupt__' in result}"
+        )
+        assert fixed, f"Expected FIX_VERIFIED finding for Bug C, got: {result['findings']}"
+        assert "__interrupt__" in result
+        assert result["total_cost_usd"] < 0.15
+    finally:
+        remove_worktree(repo_dir, Path("/tmp/chaosqa_wt_eval_05_wb_bug_c"))
