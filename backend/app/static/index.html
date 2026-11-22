@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChaosQA — Autonomous QA &amp; Self-Healing</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23F0F3F6'/%3E%3Cpath d='M9 22l5-12 4 8 2-4 3 8' fill='none' stroke='%23090B0E' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            canvas: "#090B0E",
+            panel: "#0F1217",
+            card: "#151921",
+            line: "#232934",
+            ink: { DEFAULT: "#E6EDF3", muted: "#8B949E", faint: "#6E7681" },
+          },
+          fontFamily: {
+            sans: ["Inter", "ui-sans-serif", "system-ui", "-apple-system", "sans-serif"],
+            mono: ["JetBrains Mono", "ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
+          },
+        },
+      },
+    };
+  </script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="h-full bg-canvas text-ink font-sans antialiased overflow-hidden">
+  <div class="h-full flex flex-col">
+    <!-- ───────────── Command bar ───────────── -->
+    <header class="shrink-0 border-b border-line bg-panel">
+      <form id="run-form" class="h-14 px-3 flex items-center gap-2" autocomplete="off">
+        <!-- Brand + live dot -->
+        <div class="flex items-center gap-2 pr-2 border-r border-line h-8 shrink-0">
+          <svg viewBox="0 0 32 32" class="w-6 h-6 shrink-0" aria-hidden="true">
+            <rect width="32" height="32" rx="7" fill="#F0F3F6" />
+            <path d="M9 22l5-12 4 8 2-4 3 8" fill="none" stroke="#090B0E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="text-[14px] font-semibold tracking-tight">ChaosQA</span>
+          <span id="health-dot" class="status-dot bg-[#6E7681]" title="Backend health"></span>
+        </div>
+
+        <!-- Preset switch -->
+        <div class="seg shrink-0" role="radiogroup" aria-label="Run preset">
+          <button type="button" role="radio" aria-checked="true" data-preset="demo" class="seg-btn">Demo App <span class="text-ink-faint">· White-Box</span></button>
+          <button type="button" role="radio" aria-checked="false" data-preset="custom" class="seg-btn">Custom URL <span class="text-ink-faint">· Black-Box</span></button>
+        </div>
+
+        <!-- Inputs -->
+        <label class="field flex-[1.05] min-w-[165px]">
+          <span class="field-label">URL</span>
+          <input id="target-url" type="url" required spellcheck="false" placeholder="https://staging.example.com" class="field-input font-mono" />
+        </label>
+        <label class="field flex-[1] min-w-[130px]">
+          <span class="field-label">Goal</span>
+          <input id="goal-input" type="text" spellcheck="false" placeholder="General crash & edge-case hunt" class="field-input" />
+        </label>
+
+        <button id="run-btn" type="submit" class="btn-primary shrink-0">
+          <svg viewBox="0 0 16 16" class="w-3 h-3" aria-hidden="true"><path d="M4 2.5v11l9-5.5-9-5.5Z" fill="currentColor" /></svg>
+          Run
+        </button>
+        <button id="stop-btn" type="button" class="btn-secondary shrink-0" disabled>
+          <svg viewBox="0 0 16 16" class="w-3 h-3" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" /></svg>
+          Stop
+        </button>
+
+        <div class="h-7 w-px bg-line shrink-0"></div>
+
+        <!-- Telemetry -->
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span id="telemetry" class="font-mono text-[11.5px] text-ink-muted tabular-nums whitespace-nowrap">Step 0/12 · $0.0000</span>
+          <span id="run-status" class="badge badge-neutral">IDLE</span>
+        </div>
+
+        <button id="history-btn" type="button" class="btn-ghost shrink-0" aria-controls="history-drawer" aria-expanded="false">
+          <svg viewBox="0 0 16 16" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></svg>
+          History
+        </button>
+      </form>
+
+      <!-- Context strip -->
+      <div class="h-9 px-3.5 flex items-center gap-3 border-t border-line text-[12px] text-ink-faint">
+        <span id="health-pill" class="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-muted shrink-0" title="Active LLM model">
+          <span id="health-model" class="max-w-[180px] truncate">connecting…</span>
+        </span>
+        <span class="text-line" aria-hidden="true">|</span>
+        <span id="preset-hint" class="whitespace-nowrap truncate">Bundled storefront · patches 1 verified bug in an isolated git worktree</span>
+        <span id="run-id-label" class="hidden font-mono text-ink-faint whitespace-nowrap"></span>
+        <div id="goal-chips" class="flex items-center gap-1.5 ml-auto shrink-0">
+          <span class="whitespace-nowrap mr-1 hidden xl:inline">Quick goals</span>
+          <button type="button" class="chip" data-goal="Test promo code handling, including unknown and empty codes.">Promo codes</button>
+          <button type="button" class="chip" data-goal="Try to check out with an empty cart and watch for client-side errors.">Empty cart checkout</button>
+          <button type="button" class="chip" data-goal="Add an item to the cart and set a negative quantity; verify totals stay valid.">Negative cart quantity</button>
+          <button type="button" class="chip" data-goal="Place an order and rapidly double-click Place Order; check for duplicate orders.">Double-submit order</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ───────────── Workspace ───────────── -->
+    <main class="flex-1 min-h-0 grid grid-cols-12">
+      <!-- Left pane: browser + trace -->
+      <section class="col-span-12 lg:col-span-7 min-h-0 flex flex-col border-r border-line">
+        <!-- Browser frame -->
+        <div class="shrink-0 p-4 pb-3">
+          <div class="rounded-lg border border-line bg-panel overflow-hidden">
+            <div class="h-9 px-3 flex items-center gap-3 border-b border-line bg-card">
+              <div class="flex gap-1.5" aria-hidden="true">
+                <span class="w-2.5 h-2.5 rounded-full bg-[#2B313B]"></span>
+                <span class="w-2.5 h-2.5 rounded-full bg-[#2B313B]"></span>
+                <span class="w-2.5 h-2.5 rounded-full bg-[#2B313B]"></span>
+              </div>
+              <div class="flex-1 min-w-0 h-6 px-2.5 flex items-center gap-2 rounded border border-line bg-canvas">
+                <svg viewBox="0 0 16 16" class="w-3 h-3 text-ink-faint shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg>
+                <span id="browser-url" class="font-mono text-[11.5px] text-ink-muted truncate">about:blank</span>
+              </div>
+              <span id="live-indicator" class="live-indicator" data-state="idle"><span class="status-dot"></span><span id="live-label">IDLE</span></span>
+              <span id="frame-step" class="font-mono text-[11px] text-ink-faint w-12 text-right"></span>
+            </div>
+            <div class="relative aspect-[16/10] max-h-[46vh] w-full bg-canvas">
+              <img id="browser-frame" alt="Live headless browser frame" class="hidden absolute inset-0 w-full h-full object-contain object-top" />
+              <div id="browser-empty" class="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center px-6">
+                <svg viewBox="0 0 24 24" class="w-7 h-7 text-[#2B313B]" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="4.5" width="18" height="14" rx="2" /><path d="M3 8.5h18" /></svg>
+                <p class="text-[13px] text-ink-muted">No browser session</p>
+                <p class="text-[12px] text-ink-faint max-w-xs">Start a run to stream frames from the headless Chromium driver.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pipeline -->
+        <div class="shrink-0 px-4 pb-3">
+          <ol id="pipeline" class="pipeline" aria-label="Agent pipeline">
+            <li data-stage="explorer">Explorer</li>
+            <li data-stage="reproducer">Reproducer</li>
+            <li data-stage="fixer">Fixer</li>
+            <li data-stage="verifier">Verifier</li>
+            <li data-stage="human_gate">Human Gate</li>
+          </ol>
+        </div>
+
+        <!-- Trace -->
+        <div class="flex-1 min-h-0 flex flex-col border-t border-line">
+          <div class="h-9 shrink-0 px-4 flex items-center justify-between">
+            <h2 class="pane-title">Execution trace</h2>
+            <span id="trace-count" class="font-mono text-[11px] text-ink-faint">0 events</span>
+          </div>
+          <div id="trace-list" class="flex-1 min-h-0 overflow-y-auto scroll-thin px-2 pb-4">
+            <p id="trace-empty" class="px-2 py-6 text-[12.5px] text-ink-faint">Agent steps appear here as the explorer acts on the page.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right pane: findings -->
+      <section class="col-span-12 lg:col-span-5 min-h-0 flex flex-col bg-panel">
+        <div class="h-11 shrink-0 px-4 flex items-center justify-between border-b border-line">
+          <h2 class="pane-title">Findings</h2>
+          <span id="findings-summary" class="font-mono text-[11px] text-ink-faint">0 verified · 0 total</span>
+        </div>
+        <div class="flex-1 min-h-0 overflow-y-auto scroll-thin">
+          <!-- HITL gate -->
+          <div id="gate-bar" class="hidden sticky top-0 z-10 p-3 bg-panel border-b border-line">
+            <div class="gate">
+              <div class="min-w-0">
+                <p class="text-[11px] font-mono uppercase tracking-wider text-[#D29922]">Awaiting approval · Human gate</p>
+                <p id="gate-title" class="mt-1 text-[13px] text-ink truncate"></p>
+                <p class="mt-0.5 text-[12px] text-ink-muted">Repro test GREEN and existing pytest suite passing in the worktree.</p>
+              </div>
+              <div class="flex gap-2 shrink-0">
+                <button id="approve-btn" type="button" class="btn-approve">Approve Patch</button>
+                <button id="reject-btn" type="button" class="btn-secondary">Reject</button>
+              </div>
+            </div>
+            <p id="gate-error" class="hidden mt-2 text-[12px] text-[#F85149]"></p>
+          </div>
+
+          <div id="findings-list" class="p-3 space-y-3">
+            <div id="findings-empty" class="rounded-lg border border-dashed border-line px-5 py-10 text-center">
+              <p class="text-[13px] text-ink-muted">No findings yet</p>
+              <p class="mt-1 text-[12px] text-ink-faint">Suspected bugs are reproduced with a standalone Playwright test. Only scripts that fail deterministically are marked <span class="font-mono text-[#F85149]">REPRO_VERIFIED</span>.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ───────────── History drawer ───────────── -->
+  <div id="history-overlay" class="hidden fixed inset-0 z-40 bg-black/50"></div>
+  <aside id="history-drawer" class="drawer fixed top-0 right-0 z-50 h-full w-full max-w-[460px] bg-panel border-l border-line flex flex-col" aria-hidden="true" aria-label="Run history">
+    <div class="h-14 shrink-0 px-4 flex items-center justify-between border-b border-line">
+      <div>
+        <h2 class="text-[14px] font-semibold">Run history</h2>
+        <p class="text-[11.5px] text-ink-faint">Persisted in Postgres</p>
+      </div>
+      <div class="flex items-center gap-1">
+        <button id="history-refresh" type="button" class="btn-ghost" aria-label="Refresh history">
+          <svg viewBox="0 0 16 16" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" /></svg>
+        </button>
+        <button id="history-close" type="button" class="btn-ghost" aria-label="Close history">
+          <svg viewBox="0 0 16 16" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        </button>
+      </div>
+    </div>
+    <div id="history-list" class="flex-1 min-h-0 overflow-y-auto scroll-thin"></div>
+  </aside>
+
+  <!-- Toast -->
+  <div id="toast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] rounded-md border border-line bg-card px-3.5 py-2 text-[12.5px] text-ink shadow-lg"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -17,6 +17,7 @@ import uuid
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, field_validator
 from sse_starlette.sse import EventSourceResponse
@@ -32,6 +33,7 @@ logger = logging.getLogger("chaosqa")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUNDLED_DEMO_TARGET_DIR = REPO_ROOT / "demo_target"
+DASHBOARD_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 class CreateRunRequest(BaseModel):
@@ -550,6 +552,16 @@ def create_app(
                 }
 
         return EventSourceResponse(_live_gen())
+
+    @application.get("/", include_in_schema=False)
+    async def dashboard() -> FileResponse:
+        return FileResponse(DASHBOARD_STATIC_DIR / "index.html", media_type="text/html")
+
+    application.mount(
+        "/static",
+        StaticFiles(directory=str(DASHBOARD_STATIC_DIR)),
+        name="static",
+    )
 
     return application
 
