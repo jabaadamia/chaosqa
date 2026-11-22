@@ -4,125 +4,228 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Tbilisi Brew &amp; Gear — Specialty Coffee &amp; Georgian Tea</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23110F0D'/%3E%3Cellipse cx='16' cy='16' rx='7' ry='10' fill='none' stroke='%23C88A4B' stroke-width='2.2'/%3E%3Cpath d='M16 6c-3 4 3 16 0 20' fill='none' stroke='%23C88A4B' stroke-width='2'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600&family=Noto+Sans+Georgian:wght@400;500&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            canvas: "#110F0D",
+            surface: "#191613",
+            raised: "#231F1B",
+            line: "#2E2822",
+            parchment: "#EDE6DC",
+            muted: "#9E9386",
+            faint: "#6F665C",
+            copper: { DEFAULT: "#C88A4B", deep: "#A8713B", soft: "#2A2018" },
+          },
+          fontFamily: {
+            sans: ["Inter", "Noto Sans Georgian", "system-ui", "sans-serif"],
+            display: ["Fraunces", "Noto Sans Georgian", "Georgia", "serif"],
+            ka: ["Noto Sans Georgian", "Inter", "sans-serif"],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    html { background: #110F0D; color-scheme: dark; }
+    body { font-feature-settings: "ss01", "cv11"; -webkit-font-smoothing: antialiased; }
+    ::selection { background: #C88A4B; color: #110F0D; }
+    input[type="number"]::-webkit-inner-spin-button { opacity: 0.35; }
+    .tab-pill[aria-selected="true"] { background: #EDE6DC; color: #110F0D; border-color: #EDE6DC; }
+    .product-art svg { width: 100%; height: 100%; }
+    :focus-visible { outline: 2px solid #C88A4B; outline-offset: 2px; }
+    #bag-panel::-webkit-scrollbar { width: 6px; }
+    #bag-panel::-webkit-scrollbar-thumb { background: #2E2822; border-radius: 3px; }
+  </style>
 </head>
-<body class="bg-stone-50 text-stone-900 min-h-screen">
-  <header class="bg-stone-900 text-amber-50 border-b border-stone-800">
-    <div class="max-w-6xl mx-auto px-4 py-5 flex flex-wrap items-center justify-between gap-4">
-      <div>
-        <h1 class="text-2xl font-bold tracking-tight">Tbilisi Brew &amp; Gear</h1>
-        <p class="text-sm text-amber-200/90">თბილისის ყავა და ჩაი — Small-batch roasts &amp; handmade brewing gear</p>
-      </div>
-      <div class="flex items-center gap-3 text-sm">
-        <span id="cart-badge" class="bg-amber-600 text-white px-3 py-1 rounded-full font-medium">
-          Cart: 0 items
+<body class="bg-canvas text-parchment font-sans min-h-screen">
+  <!-- Announcement strip -->
+  <div class="border-b border-line bg-[#0C0A09] text-[12px] text-muted">
+    <div class="max-w-7xl mx-auto px-5 lg:px-8 h-9 flex items-center justify-between gap-4">
+      <p>Free courier delivery across Tbilisi on orders over 80 ₾ · Use <span class="text-parchment font-medium tracking-wide">TBILISI10</span> for 10% off your first bag</p>
+      <p class="hidden md:block font-ka" aria-hidden="true">ვერა · სოლოლაკი · ვაკე</p>
+    </div>
+  </div>
+
+  <!-- Header -->
+  <header class="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur-sm">
+    <div class="max-w-7xl mx-auto px-5 lg:px-8 h-16 flex items-center justify-between gap-6">
+      <a href="#shop" class="flex items-center gap-3 min-w-0">
+        <svg aria-hidden="true" viewBox="0 0 32 32" class="w-8 h-8 shrink-0">
+          <rect x="0.5" y="0.5" width="31" height="31" rx="7" fill="#191613" stroke="#2E2822" />
+          <ellipse cx="16" cy="16" rx="6.5" ry="9.5" fill="none" stroke="#C88A4B" stroke-width="1.8" />
+          <path d="M16 6.5c-2.8 3.8 2.8 15.2 0 19" fill="none" stroke="#C88A4B" stroke-width="1.6" />
+        </svg>
+        <span class="min-w-0 leading-tight">
+          <span class="block font-display text-[19px] tracking-tight text-parchment">Tbilisi Brew &amp; Gear</span>
+          <span class="block text-[11.5px] text-muted font-ka truncate">თბილისის ყავა და ჩაი</span>
         </span>
-      </div>
+      </a>
+      <nav aria-label="Primary" class="hidden md:flex items-center gap-7 text-[13px] text-muted">
+        <a href="#shop" class="hover:text-parchment transition-colors">Shop</a>
+        <a href="#bag" class="hover:text-parchment transition-colors">Your Bag</a>
+        <a href="#orders" class="hover:text-parchment transition-colors">Orders</a>
+      </nav>
+      <a href="#bag" id="bag-link" aria-label="Shopping bag" class="flex items-center gap-2 rounded-full border border-line bg-surface hover:border-[#4A4037] pl-3 pr-1.5 py-1.5 text-[13px] transition-colors">
+        <svg aria-hidden="true" viewBox="0 0 20 20" class="w-4 h-4 text-muted" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M4 7h12l-1 10H5L4 7Z" stroke-linejoin="round" />
+          <path d="M7.5 7V5.5a2.5 2.5 0 0 1 5 0V7" />
+        </svg>
+        <span class="text-parchment">Bag</span>
+        <span id="cart-badge" class="min-w-[1.5rem] h-6 px-2 inline-flex items-center justify-center rounded-full bg-raised text-muted text-[12px] font-medium tabular-nums">0</span>
+      </a>
     </div>
   </header>
 
-  <main class="max-w-6xl mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
-    <!-- Catalog -->
-    <section aria-label="Product Catalog" class="lg:col-span-2 space-y-4">
-      <div class="flex items-center justify-between">
-        <h2 class="text-xl font-semibold text-stone-800">Featured Roasts &amp; Gear</h2>
-        <span class="text-xs text-stone-500">Valid promo codes: TBILISI10, BREW20</span>
+  <main class="max-w-7xl mx-auto px-5 lg:px-8 pt-10 pb-20">
+    <!-- Editorial intro -->
+    <div class="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-8 border-b border-line">
+      <div class="max-w-xl">
+        <p class="text-[11px] uppercase tracking-[0.18em] text-copper mb-3">Winter Roasts · Batch 47</p>
+        <h1 class="font-display text-[34px] md:text-[42px] leading-[1.05] tracking-tight text-parchment">Small-batch roasts, highland tea &amp; brewing tools</h1>
+        <p class="mt-3 text-[14.5px] text-muted leading-relaxed">Roasted twice a week in Vera. Teas picked by family gardens in Guria and Imereti.</p>
       </div>
-      <div id="product-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
-    </section>
-
-    <!-- Cart & Checkout -->
-    <aside aria-label="Shopping Cart" class="bg-white rounded-xl shadow-sm border border-stone-200 p-5 h-fit space-y-5">
-      <h2 class="text-lg font-semibold text-stone-800 border-b border-stone-100 pb-3">Your Cart</h2>
-
-      <div id="status-banner" role="status" class="hidden rounded-lg px-3 py-2 text-sm"></div>
-
-      <div id="cart-items" class="space-y-3">
-        <p class="text-sm text-stone-500">Your cart is empty.</p>
+      <div role="tablist" aria-label="Filter by category" id="category-tabs" class="flex items-center gap-1.5 p-1 rounded-full border border-line bg-surface self-start md:self-auto">
+        <button type="button" role="tab" aria-selected="true" data-category="All" class="tab-pill px-4 py-1.5 rounded-full border border-transparent text-[13px] text-muted hover:text-parchment transition-colors">All</button>
+        <button type="button" role="tab" aria-selected="false" data-category="Coffee" class="tab-pill px-4 py-1.5 rounded-full border border-transparent text-[13px] text-muted hover:text-parchment transition-colors">Coffee</button>
+        <button type="button" role="tab" aria-selected="false" data-category="Tea" class="tab-pill px-4 py-1.5 rounded-full border border-transparent text-[13px] text-muted hover:text-parchment transition-colors">Tea</button>
+        <button type="button" role="tab" aria-selected="false" data-category="Gear" class="tab-pill px-4 py-1.5 rounded-full border border-transparent text-[13px] text-muted hover:text-parchment transition-colors">Gear</button>
       </div>
+    </div>
 
-      <!-- Promo Code Form -->
-      <form id="promo-form" class="pt-3 border-t border-stone-100 space-y-2">
-        <label for="promo-input" class="block text-xs font-medium text-stone-600 uppercase tracking-wide">
-          Promo Code
-        </label>
-        <div class="flex gap-2">
-          <input
-            id="promo-input"
-            name="promo"
-            type="text"
-            placeholder="Enter code (e.g. TBILISI10)"
-            aria-label="Promo code"
-            class="flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-600"
-          />
-          <button
-            id="apply-promo-btn"
-            type="submit"
-            class="bg-stone-800 hover:bg-stone-700 text-white px-3 py-2 rounded-lg text-sm font-medium"
-          >
-            Apply Promo
-          </button>
-        </div>
-      </form>
-
-      <!-- Totals -->
-      <dl class="pt-3 border-t border-stone-100 space-y-1.5 text-sm">
-        <div class="flex justify-between text-stone-600">
-          <dt>Subtotal</dt>
-          <dd id="cart-subtotal">0.00 ₾</dd>
-        </div>
-        <div class="flex justify-between text-emerald-700">
-          <dt>Discount <span id="active-promo-label"></span></dt>
-          <dd id="cart-discount">-0.00 ₾</dd>
-        </div>
-        <div class="flex justify-between text-base font-bold text-stone-900 pt-2 border-t border-stone-100">
-          <dt>Total</dt>
-          <dd id="cart-total">0.00 ₾</dd>
-        </div>
-      </dl>
-
-      <button
-        id="checkout-btn"
-        type="button"
-        class="w-full bg-amber-600 hover:bg-amber-700 text-white font-semibold py-2.5 px-4 rounded-lg transition"
-      >
-        Checkout
-      </button>
-
-      <!-- Checkout Confirmation Panel -->
-      <section id="checkout-panel" aria-label="Checkout Confirmation" class="hidden pt-4 border-t border-stone-200 space-y-3">
-        <h3 class="text-sm font-semibold text-stone-800">Complete Your Order</h3>
-        <p id="checkout-preview" class="text-xs text-stone-600"></p>
-        <div class="space-y-2">
-          <label for="customer-name-input" class="block text-xs font-medium text-stone-600">
-            Customer Name
-          </label>
-          <input
-            id="customer-name-input"
-            type="text"
-            value="Nino Beridze"
-            aria-label="Customer name"
-            class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-600"
-          />
-        </div>
-        <button
-          id="place-order-btn"
-          type="button"
-          class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-semibold py-2.5 px-4 rounded-lg transition"
-        >
-          Place Order
-        </button>
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 pt-8">
+      <!-- Catalog -->
+      <section id="shop" aria-label="Product Catalog" class="lg:col-span-8 scroll-mt-24">
+        <div id="product-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-5"></div>
+        <p id="catalog-empty" class="hidden py-16 text-center text-sm text-muted">Nothing in this category right now.</p>
       </section>
 
-      <!-- Recent Orders -->
-      <section aria-label="Recent Orders" class="pt-4 border-t border-stone-100 space-y-2">
-        <h3 class="text-xs font-semibold uppercase tracking-wide text-stone-500">Recent Orders</h3>
-        <ul id="orders-list" class="space-y-1.5 text-xs text-stone-600">
-          <li class="text-stone-400">No orders placed yet.</li>
-        </ul>
-      </section>
-    </aside>
+      <!-- Bag & Checkout -->
+      <aside id="bag" aria-label="Shopping Cart" class="lg:col-span-4 scroll-mt-24">
+        <div id="bag-panel" class="lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto rounded-2xl border border-line bg-surface">
+          <div class="px-5 pt-5 pb-4 flex items-baseline justify-between border-b border-line">
+            <h2 class="font-display text-[21px] tracking-tight">Your Bag</h2>
+            <span id="bag-count" class="text-[12px] text-muted tabular-nums" aria-hidden="true">0 items</span>
+          </div>
+
+          <div class="px-5 py-4 space-y-4">
+            <div id="status-banner" role="status" class="hidden rounded-lg px-3 py-2 text-[13px]"></div>
+
+            <div id="cart-items" class="divide-y divide-line">
+              <p class="py-6 text-center text-[13px] text-muted">Your cart is empty.</p>
+            </div>
+
+            <!-- Promo Code Form -->
+            <form id="promo-form" class="pt-4 border-t border-line">
+              <label for="promo-input" class="block text-[11px] font-medium uppercase tracking-[0.14em] text-muted mb-2">Promo Code</label>
+              <div class="flex gap-2">
+                <input
+                  id="promo-input"
+                  name="promo"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="e.g. TBILISI10"
+                  aria-label="Promo code"
+                  class="flex-1 min-w-0 rounded-lg border border-line bg-raised px-3 py-2 text-[13px] text-parchment placeholder:text-faint tracking-wide focus:outline-none focus:border-copper"
+                />
+                <button
+                  id="apply-promo-btn"
+                  type="submit"
+                  class="shrink-0 rounded-lg border border-line bg-raised hover:border-copper hover:text-parchment px-3.5 py-2 text-[13px] font-medium text-parchment transition-colors"
+                >
+                  Apply Promo
+                </button>
+              </div>
+            </form>
+
+            <!-- Totals -->
+            <dl class="pt-4 border-t border-line space-y-2 text-[13px]">
+              <div class="flex justify-between text-muted">
+                <dt>Subtotal</dt>
+                <dd id="cart-subtotal" class="tabular-nums text-parchment">0.00 ₾</dd>
+              </div>
+              <div class="flex justify-between text-muted">
+                <dt>Discount <span id="active-promo-label" class="text-copper"></span></dt>
+                <dd id="cart-discount" class="tabular-nums">-0.00 ₾</dd>
+              </div>
+              <div class="flex justify-between text-muted">
+                <dt>Delivery</dt>
+                <dd class="text-parchment">Free in Tbilisi</dd>
+              </div>
+              <div class="flex justify-between items-baseline pt-3 border-t border-line">
+                <dt class="text-parchment font-medium">Total</dt>
+                <dd id="cart-total" class="font-display text-[22px] tabular-nums text-parchment">0.00 ₾</dd>
+              </div>
+            </dl>
+
+            <button
+              id="checkout-btn"
+              type="button"
+              class="w-full rounded-lg bg-copper hover:bg-[#D59A5D] text-canvas font-semibold py-3 px-4 text-[14px] tracking-wide transition-colors"
+            >
+              Checkout
+            </button>
+
+            <!-- Checkout Confirmation Panel -->
+            <section id="checkout-panel" aria-label="Checkout Confirmation" class="hidden rounded-xl border border-copper/40 bg-copper-soft p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="font-display text-[17px]">Confirm your order</h3>
+                <span class="text-[11px] uppercase tracking-[0.14em] text-copper" aria-hidden="true">Step 2 of 2</span>
+              </div>
+              <p id="checkout-preview" class="text-[12.5px] text-muted leading-relaxed"></p>
+              <div>
+                <label for="customer-name-input" class="block text-[11px] font-medium uppercase tracking-[0.14em] text-muted mb-1.5">Customer Name</label>
+                <input
+                  id="customer-name-input"
+                  type="text"
+                  value="Nino Beridze"
+                  aria-label="Customer name"
+                  class="w-full rounded-lg border border-line bg-raised px-3 py-2 text-[13px] text-parchment focus:outline-none focus:border-copper"
+                />
+              </div>
+              <div class="flex gap-2">
+                <button
+                  id="place-order-btn"
+                  type="button"
+                  class="flex-1 rounded-lg bg-parchment hover:bg-white text-canvas font-semibold py-2.5 px-4 text-[14px] transition-colors"
+                >
+                  Place Order
+                </button>
+                <button
+                  id="cancel-checkout-btn"
+                  type="button"
+                  class="rounded-lg border border-line px-3.5 py-2.5 text-[13px] text-muted hover:text-parchment transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </section>
+          </div>
+
+          <!-- Recent Orders -->
+          <section id="orders" aria-label="Recent Orders" class="px-5 py-4 border-t border-line scroll-mt-24">
+            <h3 class="text-[11px] font-medium uppercase tracking-[0.14em] text-muted mb-2.5">Recent Orders</h3>
+            <ul id="orders-list" class="space-y-2 text-[12.5px]">
+              <li class="text-faint">No orders placed yet.</li>
+            </ul>
+          </section>
+        </div>
+      </aside>
+    </div>
   </main>
+
+  <footer class="border-t border-line">
+    <div class="max-w-7xl mx-auto px-5 lg:px-8 py-6 flex flex-col sm:flex-row justify-between gap-2 text-[12px] text-faint">
+      <p>Tbilisi Brew &amp; Gear · 14 Kostava St, Vera, Tbilisi</p>
+      <p>Prices in Georgian lari (₾), VAT included</p>
+    </div>
+  </footer>
 
   <script type="module" src="/static/app.js"></script>
 </body>
