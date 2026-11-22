@@ -96,7 +96,7 @@ async def test_eval_01_blackbox_bug_a_promo_code_500(live_demo_target: tuple[str
         settings=settings,
         events=events,
         mode="blackbox",
-        goal="Test promo codes at checkout (try invalid or empty promo codes).",
+        goal="Test promo codes at checkout",
         stop_on_first_bug=True,
     )
 
@@ -150,7 +150,7 @@ async def test_eval_03_blackbox_bug_c_negative_quantity(live_demo_target: tuple[
         settings=settings,
         events=events,
         mode="blackbox",
-        goal="Test edge-case item quantities in cart (add an item and try negative quantities like -2).",
+        goal="Test edge-case item quantities in cart",
         stop_on_first_bug=True,
     )
 

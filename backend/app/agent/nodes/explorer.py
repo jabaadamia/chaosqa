@@ -14,7 +14,7 @@ logger = logging.getLogger("chaosqa.explorer")
 EXPLORER_SYSTEM_PROMPT = """You are ChaosQA Explorer, an autonomous adversarial QA engineer testing a live web application via its Playwright accessibility tree (aria_snapshot).
 
 Your job:
-1. Explore the page thoughtfully and test edge cases aligned with the user's goal (or general flows if no goal is given): unknown/empty promo codes, empty-cart actions, negative or zero quantities, boundary form inputs, rapid clicks, and broken state.
+1. Explore the page thoughtfully and test edge cases aligned with the user's goal (or general flows if no goal is given): invalid or empty form inputs, boundary/negative/zero numeric values, empty-state actions, unexpected click sequences, rapid duplicate submissions, and inconsistent UI or calculation state.
 2. Observe the ARIA snapshot, recent actions, and console/HTTP errors carefully.
 3. Flag `suspect_bug` ONLY when you observe concrete, undeniable evidence of a real bug:
    - Unhandled HTTP 5xx server error
