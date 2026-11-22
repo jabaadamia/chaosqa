@@ -148,7 +148,50 @@ async def test_openrouter_client_aborts_at_hard_budget_cap() -> None:
 
 
 async def test_openrouter_client_requires_api_key() -> None:
-    settings = Settings(_env_file=None, openrouter_api_key="")
+    settings = Settings(_env_file=None, gemini_api_key="", openrouter_api_key="")
     client = OpenRouterClient(settings)
     with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
         await client.chat_completion([{"role": "user", "content": "hello"}])
+
+
+async def test_gemini_provider_routing_and_estimated_cost() -> None:
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(
+            {
+                "url": str(request.url),
+                "auth": request.headers.get("Authorization"),
+                "body": json.loads(request.content.decode("utf-8")),
+            }
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": "gemini-3.8-flash",
+                "choices": [{"message": {"content": '{"action":"done"}'}}],
+                "usage": {"prompt_tokens": 10_000, "completion_tokens": 2_000},
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        gemini_api_key="test-gemini-key",
+        openrouter_api_key="unused-openrouter-key",
+    )
+    assert settings.resolved_llm_provider() == "gemini"
+    assert settings.resolved_llm_model() == "gemini-3.8-flash"
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = OpenRouterClient(settings, http_client=http_client)
+        resp = await client.chat_completion(
+            [{"role": "user", "content": "hi"}],
+            model="google/gemini-3.8-flash",
+        )
+
+    assert resp.cost_source == "estimated"
+    assert resp.call_cost_usd == pytest.approx(0.0165)
+    assert captured[0]["url"] == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    assert captured[0]["auth"] == "Bearer test-gemini-key"
+    assert captured[0]["body"]["model"] == "gemini-3.8-flash"
+    assert "usage" not in captured[0]["body"]

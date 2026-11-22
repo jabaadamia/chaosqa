@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,9 +12,10 @@ MAX_REPRO_ATTEMPTS = 2
 MAX_PATCH_ATTEMPTS = 2
 MAX_RUN_COST_USD = 0.30
 
-# Locked OpenRouter model slug verified via https://openrouter.ai/api/v1/models (Nov 2026)
-# Fallback rates ($/1M tokens) used only if OpenRouter omits explicit usage.cost
+# Locked Gemini 3.8 Flash model slugs
+# Fallback rates ($/1M tokens) used when provider omits explicit usage.cost
 DEFAULT_OPENROUTER_MODEL = "google/gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_INPUT_COST_PER_MILLION = 0.825
 DEFAULT_OUTPUT_COST_PER_MILLION = 4.125
 
@@ -31,6 +33,16 @@ class Settings(BaseSettings):
         description="PostgreSQL connection string (local Docker Postgres or Neon)",
     )
 
+    # LLM provider selection ("auto" prefers GEMINI_API_KEY if set, otherwise OpenRouter)
+    llm_provider: Literal["auto", "gemini", "openrouter"] = Field(default="auto")
+
+    # Google AI Studio (Gemini OpenAI-compatible endpoint)
+    gemini_api_key: str = Field(default="")
+    gemini_base_url: str = Field(
+        default="https://generativelanguage.googleapis.com/v1beta/openai"
+    )
+    gemini_model: str = Field(default=DEFAULT_GEMINI_MODEL)
+
     # OpenRouter LLM configuration
     openrouter_api_key: str = Field(default="")
     openrouter_base_url: str = Field(default="https://openrouter.ai/api/v1")
@@ -38,6 +50,18 @@ class Settings(BaseSettings):
     llm_input_cost_per_million: float = Field(default=DEFAULT_INPUT_COST_PER_MILLION)
     llm_output_cost_per_million: float = Field(default=DEFAULT_OUTPUT_COST_PER_MILLION)
     llm_timeout_seconds: float = Field(default=60.0)
+
+    def resolved_llm_provider(self) -> Literal["gemini", "openrouter"]:
+        if self.llm_provider in ("gemini", "openrouter"):
+            return self.llm_provider
+        if self.gemini_api_key:
+            return "gemini"
+        return "openrouter"
+
+    def resolved_llm_model(self) -> str:
+        if self.resolved_llm_provider() == "gemini":
+            return self.gemini_model
+        return self.openrouter_model
 
     # Hard budget guardrails
     max_explore_steps: int = Field(default=MAX_EXPLORE_STEPS)

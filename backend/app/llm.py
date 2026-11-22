@@ -79,7 +79,7 @@ class CostTracker:
 
 
 class OpenRouterClient:
-    """Plain httpx OpenRouter client with authoritative USD budget accounting."""
+    """Plain httpx LLM client supporting Google AI Studio (Gemini) and OpenRouter with USD budget caps."""
 
     def __init__(
         self,
@@ -108,23 +108,40 @@ class OpenRouterClient:
         # Hard guard before spending any tokens
         self.tracker.check_budget()
 
-        if not self.settings.openrouter_api_key:
-            raise ValueError("OPENROUTER_API_KEY is not configured")
+        provider = self.settings.resolved_llm_provider()
+        if provider == "gemini":
+            if not self.settings.gemini_api_key:
+                raise ValueError("GEMINI_API_KEY is not configured")
+            raw_model = model or self.settings.gemini_model
+            target_model = raw_model.removeprefix("google/")
+            url = f"{self.settings.gemini_base_url.rstrip('/')}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {self.settings.gemini_api_key}",
+                "Content-Type": "application/json",
+            }
+            payload: dict[str, Any] = {
+                "model": target_model,
+                "messages": messages,
+                "temperature": temperature,
+            }
+        else:
+            if not self.settings.openrouter_api_key:
+                raise ValueError("OPENROUTER_API_KEY is not configured")
+            target_model = model or self.settings.openrouter_model
+            url = f"{self.settings.openrouter_base_url.rstrip('/')}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {self.settings.openrouter_api_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://chaosqa.local",
+                "X-Title": "ChaosQA",
+            }
+            payload = {
+                "model": target_model,
+                "messages": messages,
+                "temperature": temperature,
+                "usage": {"include": True},
+            }
 
-        target_model = model or self.settings.openrouter_model
-        url = f"{self.settings.openrouter_base_url.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self.settings.openrouter_api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://chaosqa.local",
-            "X-Title": "ChaosQA",
-        }
-        payload: dict[str, Any] = {
-            "model": target_model,
-            "messages": messages,
-            "temperature": temperature,
-            "usage": {"include": True},
-        }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
         if response_format is not None:
@@ -160,8 +177,9 @@ class OpenRouterClient:
                 await asyncio.sleep(2.0 * (attempt + 1))
                 continue
 
+            provider_label = "Gemini API" if provider == "gemini" else "OpenRouter"
             raise httpx.HTTPStatusError(
-                f"OpenRouter HTTP {response.status_code}: {detail or response.reason_phrase}",
+                f"{provider_label} HTTP {response.status_code}: {detail or response.reason_phrase}",
                 request=response.request,
                 response=response,
             )

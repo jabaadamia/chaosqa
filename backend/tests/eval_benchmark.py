@@ -78,8 +78,11 @@ def _live_settings(demo_port: int) -> Settings:
         demo_target_port=demo_port,
         manage_demo_target=False,
     )
-    if not settings.openrouter_api_key:
-        pytest.skip("OPENROUTER_API_KEY is required for Tier 3 live_eval tests")
+    provider = settings.resolved_llm_provider()
+    if provider == "gemini" and not settings.gemini_api_key:
+        pytest.skip("GEMINI_API_KEY is required for Tier 3 live_eval tests")
+    if provider == "openrouter" and not settings.openrouter_api_key:
+        pytest.skip("OPENROUTER_API_KEY (or GEMINI_API_KEY) is required for Tier 3 live_eval tests")
     return settings
 
 

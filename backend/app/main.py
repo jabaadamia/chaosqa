@@ -296,6 +296,8 @@ def create_app(
             "postgres": "ok" if postgres_ok else "error",
             "demo_target": "ok" if demo_target_ok else "error",
             "demo_target_repo_initialized": repo_initialized,
+            "llm_provider": cfg.resolved_llm_provider(),
+            "llm_model": cfg.resolved_llm_model(),
             "openrouter_model": cfg.openrouter_model,
             "strict_msgpack": os.environ.get("LANGGRAPH_STRICT_MSGPACK", "").lower() == "true",
         }
