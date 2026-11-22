@@ -11,6 +11,20 @@ jobs:
     container:
       image: mcr.microsoft.com/playwright/python:v1.65.2-noble
       options: --ipc=host
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: chaosqa
+          POSTGRES_PASSWORD: chaosqa
+          POSTGRES_DB: chaosqa
+        options: >-
+          --health-cmd "pg_isready -U chaosqa -d chaosqa"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://chaosqa:chaosqa@postgres:5432/chaosqa
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
