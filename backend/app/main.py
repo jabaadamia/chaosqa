@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field, field_validator
 from sse_starlette.sse import EventSourceResponse
 
 from backend.app.agent.events import RunEventBus
-from backend.app.agent.graph import run_blackbox_agent
+from backend.app.agent.graph import resume_agent_decision, run_agent
+from backend.app.agent.worktree import remove_worktree
 from backend.app.config import Settings, get_settings
 from backend.app.db import DatabaseManager
 from backend.app.llm import OpenRouterClient
@@ -47,6 +48,11 @@ class CreateRunRequest(BaseModel):
         if not (url.startswith("http://") or url.startswith("https://")):
             raise ValueError("target_url must start with http:// or https://")
         return url
+
+
+class DecisionRequest(BaseModel):
+    finding_id: str = Field(..., min_length=1)
+    decision: Literal["approve", "reject"]
 
 
 def _serialize_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -333,7 +339,7 @@ def create_app(
 
         async def _runner() -> None:
             try:
-                await run_blackbox_agent(
+                await run_agent(
                     run_id=run_id,
                     thread_id=thread_id,
                     target_url=req.target_url,
@@ -386,11 +392,61 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
 
         cancelled = await events.cancel(run_id)
-        if cancelled:
+        if cancelled or run["status"] == "awaiting_approval":
+            wt_path = Path(f"/tmp/chaosqa_wt_{run_id}")
+            if wt_path.exists():
+                remove_worktree(
+                    Path(run.get("repo_path") or cfg.demo_target_repo_path),
+                    wt_path,
+                )
             await db.update_run(run_id, status="cancelled", error="Run cancelled by user")
+            await events.emit(run_id, "done", {"run_id": run_id, "status": "cancelled"})
+            await events.close(run_id)
             return {"run_id": run_id, "status": "cancelled", "cancelled": True}
 
         return {"run_id": run_id, "status": run["status"], "cancelled": False}
+
+    @application.post("/api/runs/{run_id}/decision")
+    async def decide_run(run_id: str, req: DecisionRequest) -> dict[str, Any]:
+        db = _get_db()
+        events = _get_events()
+        run = await db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+        if run["status"] != "awaiting_approval":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Run is not awaiting approval (current status: {run['status']})",
+            )
+
+        findings = await db.list_findings(run_id)
+        matching = [f for f in findings if f["id"] == req.finding_id]
+        if not matching:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Finding {req.finding_id} not found for run {run_id}",
+            )
+
+        final_state = await resume_agent_decision(
+            run_id=run_id,
+            thread_id=run["thread_id"],
+            decision=req.decision,
+            settings=cfg,
+            events=events,
+            db=db,
+        )
+        updated_findings = await db.list_findings(run_id)
+        updated_finding = next(
+            (f for f in updated_findings if f["id"] == req.finding_id),
+            matching[0],
+        )
+        return {
+            "run_id": run_id,
+            "finding_id": req.finding_id,
+            "decision": req.decision,
+            "finding_status": updated_finding["status"],
+            "run_status": "failed" if final_state.get("error") else "completed",
+        }
 
     @application.get("/api/runs/{run_id}/stream")
     async def stream_run(run_id: str, request: Request) -> EventSourceResponse:
