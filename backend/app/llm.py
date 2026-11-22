@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -129,13 +130,43 @@ class OpenRouterClient:
         if response_format is not None:
             payload["response_format"] = response_format
 
-        if self._external_client is not None:
-            response = await self._external_client.post(url, headers=headers, json=payload)
-        else:
-            async with httpx.AsyncClient(timeout=self.settings.llm_timeout_seconds) as client:
-                response = await client.post(url, headers=headers, json=payload)
+        response: httpx.Response | None = None
+        max_attempts = 3
+        for attempt in range(max_attempts):
+            if self._external_client is not None:
+                response = await self._external_client.post(url, headers=headers, json=payload)
+            else:
+                async with httpx.AsyncClient(timeout=self.settings.llm_timeout_seconds) as client:
+                    response = await client.post(url, headers=headers, json=payload)
 
-        response.raise_for_status()
+            if not response.is_error:
+                break
+
+            detail = ""
+            try:
+                err_json = response.json()
+                err_obj = err_json.get("error")
+                if isinstance(err_obj, dict) and err_obj.get("message"):
+                    detail = str(err_obj["message"])
+                elif err_obj:
+                    detail = str(err_obj)
+            except Exception:
+                detail = response.text[:300]
+
+            is_transient = response.status_code in (429, 502, 503, 504) or (
+                response.status_code == 402 and "in-flight" in detail.lower()
+            )
+            if is_transient and attempt + 1 < max_attempts:
+                await asyncio.sleep(2.0 * (attempt + 1))
+                continue
+
+            raise httpx.HTTPStatusError(
+                f"OpenRouter HTTP {response.status_code}: {detail or response.reason_phrase}",
+                request=response.request,
+                response=response,
+            )
+
+        assert response is not None
         data = response.json()
 
         usage = data.get("usage") or {}
