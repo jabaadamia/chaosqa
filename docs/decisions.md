@@ -24,10 +24,14 @@
 - **Decision:** Bundle a full-stack FastAPI + SQLite + modular Vanilla JS storefront with 4 cross-layer bugs and an existing passing `pytest` suite.
 - **Rationale:** Non-trivial full-stack target (Python API, SQLite state, client JS) with zero bot-wall risk and <2s worktree boot time on Cloud Run (avoiding 30–60s Vite rebuilds mid-demo).
 
-## ADR-007: Postgres (Local + Neon Free Tier) & Early Cloud Run Deploys via `justfile`
-- **Decision:** Use Docker Postgres 16 locally and Neon Free Tier on Cloud Run. Deploy via a single `gcloud run deploy` command in `justfile` (no Terraform) starting with a Milestone 1 walking-skeleton deploy on Day 2, pinned to `--max-instances=1 --no-cpu-throttling`.
-- **Rationale:** Real Postgres gives production-grade LangGraph checkpointing at $0. Deploying early catches Chromium/Neon/Cloud Run quirks on Day 2 instead of Day 6. Terraform adds unnecessary ceremony for a single service.
+## ADR-007: Postgres (Local + Neon Free Tier) & Single-Command Cloud Run Deploy
+- **Decision:** Use Docker Postgres 16 locally (`DATABASE_URL`) through Milestones 1–3, and provision Neon Free Tier (`PROD_DATABASE_URL`) + deploy to Cloud Run via a single `gcloud run deploy` command in `justfile` (`--max-instances=1 --no-cpu-throttling`) in Milestone 4 before Eval Freeze.
+- **Rationale:** Real Postgres gives production-grade LangGraph checkpointing at $0 while keeping local iteration fast without blocking early agent milestones on cloud account setup. Separating `DATABASE_URL` and `PROD_DATABASE_URL` prevents accidental cross-contamination.
 
 ## ADR-008: Human Gate Records Approved Patch in Postgres (No Live Restart in MVP)
 - **Decision:** Approving a patch at `interrupt()` persists the approved diff in Postgres, updates status to `APPROVED`, and cleans up the worktree.
 - **Rationale:** Proves full LangGraph HITL persistence cleanly without adding process-restart race conditions to the MVP. Live target hot-restart is deferred below the line.
+
+## ADR-009: Lightweight Checkpoints, Playwright Async/Sync Split & `TARGET_URL` Repro Contract
+- **Decision:** Keep base64 screenshots out of `AgentState` (stream via buffered-replay SSE and persist bug evidence outside checkpoint state); use `playwright.async_api` in `driver.py` and `playwright.sync_api` + `os.environ.get("TARGET_URL", ...)` in generated repro scripts; auto-reset managed `demo_target` before repro runs without hardcoding `/reset` into generated tests.
+- **Rationale:** Prevents LangGraph checkpoint bloat, avoids sync-Playwright-in-asyncio crashes, eliminates async boilerplate in LLM-generated tests, and guarantees Milestone 2 repro scripts run unchanged against Milestone 3's ephemeral worktree servers.

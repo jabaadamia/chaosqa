@@ -10,13 +10,14 @@ Point ChaosQA at any web app URL (and optionally its Git repo): it drives a real
 ## 3. Modes of Operation
 
 ### Mode 1: Black-Box Audit (URL Only)
-- **Inputs:** `target_url` (required), `goal` (optional plain-English focus, defaults to general crash/flow/edge-case hunting).
+- **Inputs:** `target_url` (required), `goal` (optional plain-English focus, defaults to general crash/flow/edge-case hunting), `stop_on_first_bug` (optional bool, default `false` for general audits or `true` when stopping after the first verified bug).
 - **Behavior:**
-  1. Opens `target_url` in headless Chromium.
-  2. Reads accessibility tree (`aria_snapshot()`) and executes up to `MAX_EXPLORE_STEPS` actions targeting forms, buttons, and boundary inputs (empty strings, negative numbers, double-clicks, Unicode/Georgian text).
+  1. Opens `target_url` in headless Chromium (`playwright.async_api`). If `target_url` is the managed bundled `demo_target`, resets it (`POST /reset`) at run start so server state is clean.
+  2. Reads accessibility tree (`aria_snapshot()`, max 4,000 chars) and executes up to `MAX_EXPLORE_STEPS` actions (`click`, `fill`, `press`, `select`, `navigate`, `done`) targeting forms, buttons, and boundary inputs (empty strings, negative numbers, double-clicks, Unicode/Georgian text).
   3. Monitors browser `console` errors, uncaught `pageerror` exceptions, HTTP 4xx/5xx responses, and obvious DOM anomalies (`NaN`, negative totals, broken state).
-  4. When a bug is suspected, generates a standalone `pytest` + Playwright script and runs it in a fresh browser context.
-  5. Marks finding **REPRO_VERIFIED [RED]** only if the script deterministically fails; otherwise marks **DISCARDED**.
+  4. When a bug is suspected, generates a standalone `pytest` + `playwright.sync_api` script parameterized via `TARGET_URL` (`os.environ.get("TARGET_URL", ...)`) and runs it in a fresh browser context (resetting `demo_target` beforehand if targeting the bundled app, without hardcoding `/reset` inside the generated script).
+  5. Marks finding **REPRO_VERIFIED [RED]** only if the script deterministically fails on a bug assertion (not a syntax/locator error); otherwise retries up to `MAX_REPRO_ATTEMPTS` or marks **DISCARDED**.
+  6. Already-verified findings are passed back to Explorer to prevent duplicates; Explorer may conclude early with `action="done"` once the stated `goal` is satisfied.
 - **Deliverable:** Downloadable/copyable Playwright `.py` reproduction test + screenshot + console/network trace.
 
 ### Mode 2: White-Box Self-Healing (URL + Git Repo)
@@ -26,7 +27,7 @@ Point ChaosQA at any web app URL (and optionally its Git repo): it drives a real
   1. Runs Mode 1 (with route/OpenAPI awareness from `repo_path`).
   2. On the first `REPRO_VERIFIED [RED]` bug, inspects relevant backend (`.py`) or frontend (`.js`) source files using traceback/route hints + regex search.
   3. Generates a minimal patch and applies it inside a temporary `git worktree`.
-  4. Boots the patched app from the worktree on a free local port, re-runs the exact Playwright repro script, and runs the repo's existing `pytest` suite.
+  4. Boots the patched app from the worktree on a free local port with an isolated SQLite DB (`DEMO_TARGET_DB_PATH`), re-runs the exact Playwright repro script via `TARGET_URL`, and runs the repo's existing `pytest` suite.
   5. If both pass (**GREEN**), pauses at a LangGraph `interrupt()` human-in-the-loop gate presenting the unified diff, root cause, and RED→GREEN logs.
   6. Human clicks **Approve Patch** (saves approved diff to Postgres, marks `APPROVED`, cleans up worktree) or **Reject** (marks `REJECTED`, cleans up worktree).
 
@@ -55,10 +56,11 @@ Served directly by FastAPI at `/` with zero build step:
   - When paused at `interrupt()`: Unified Diff viewer + **Approve Patch** / **Reject** buttons.
 
 ## 6. REST & SSE API Contract
-- `POST /api/runs` → `{ target_url, goal?, mode: "blackbox"|"whitebox", repo_path? }` → returns `{ run_id, thread_id }`
+- `POST /api/runs` → `{ target_url, goal?, mode: "blackbox"|"whitebox", repo_path?, stop_on_first_bug? }` → returns `{ run_id, thread_id }`
 - `GET /api/runs` → list past runs with status, bug count, and USD cost
 - `GET /api/runs/{run_id}` → full run details, findings, diffs, and cost breakdown
-- `GET /api/runs/{run_id}/stream` → SSE stream of `{ type: "step"|"screenshot"|"finding"|"interrupt"|"done"|"error", payload }`
+- `GET /api/runs/{run_id}/stream` → SSE stream of `{ type: "step"|"screenshot"|"finding"|"interrupt"|"done"|"error", payload }` (replays buffered events from index 0 for late subscribers so early steps are never dropped)
+- `POST /api/runs/{run_id}/stop` → cancels an active background run cleanly and updates its status to `cancelled`
 - `POST /api/runs/{run_id}/decision` → `{ finding_id, decision: "approve"|"reject" }` → resumes LangGraph `Command(resume=...)`
 
 ## 7. Below the Line (Stretch Goals — Do NOT Build Until Core Is Done)
