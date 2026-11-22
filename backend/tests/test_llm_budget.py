@@ -20,6 +20,9 @@ from backend.app.llm import BudgetExceededError, CostTracker, OpenRouterClient
 
 def test_default_settings_match_locked_spec(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in (
+        "LLM_PROVIDER",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
         "OPENROUTER_MODEL",
         "LLM_INPUT_COST_PER_MILLION",
         "LLM_OUTPUT_COST_PER_MILLION",
@@ -83,6 +86,8 @@ async def test_openrouter_client_prefers_explicit_usage_cost_and_falls_back() ->
 
     settings = Settings(
         _env_file=None,
+        llm_provider="openrouter",
+        gemini_api_key="",
         openrouter_api_key="test-key",
         openrouter_model="google/gemini-3.8-flash",
     )
@@ -127,6 +132,8 @@ async def test_openrouter_client_aborts_at_hard_budget_cap() -> None:
 
     settings = Settings(
         _env_file=None,
+        llm_provider="openrouter",
+        gemini_api_key="",
         openrouter_api_key="test-key",
         max_run_cost_usd=0.30,
     )
@@ -148,7 +155,12 @@ async def test_openrouter_client_aborts_at_hard_budget_cap() -> None:
 
 
 async def test_openrouter_client_requires_api_key() -> None:
-    settings = Settings(_env_file=None, gemini_api_key="", openrouter_api_key="")
+    settings = Settings(
+        _env_file=None,
+        llm_provider="openrouter",
+        gemini_api_key="",
+        openrouter_api_key="",
+    )
     client = OpenRouterClient(settings)
     with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
         await client.chat_completion([{"role": "user", "content": "hello"}])
@@ -176,6 +188,7 @@ async def test_gemini_provider_routing_and_estimated_cost() -> None:
 
     settings = Settings(
         _env_file=None,
+        llm_provider="auto",
         gemini_api_key="test-gemini-key",
         openrouter_api_key="unused-openrouter-key",
     )

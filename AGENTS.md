@@ -68,7 +68,7 @@ chaosqa/
 
 ## Working Protocol for the Coding Agent
 - Build strictly in milestone order (`docs/roadmap.md`). Do not jump to Mode 2 (Fixer/Verifier) until Mode 1 (Explorer + Reproducer) passes its eval gate.
-- After completing each milestone, run `pytest demo_target/tests` and `pytest backend/tests` and verify acceptance criteria before moving on.
+- **Test Before Every Commit:** Always run `just test` (which runs `pytest demo_target/tests` and `pytest backend/tests -m "not live_eval"` at `$0` with zero live LLM calls) and confirm 100% pass **before** making any commit. Never run paid live LLM evals (`live_eval`) as part of routine pre-commit checks.
 - Keep `demo_target/` copied and initialized as a standalone git repo under `/tmp/demo_target_repo` at runtime so `git worktree` operates cleanly without dirtying the main repo.
 - **Collaborative Handoff:** At the end of every task, briefly report key implementation decisions made, explicitly flag any suboptimal decisions or compromises forced by constraints, and list concrete user actions required (e.g., `.env` values, external accounts, deploys) to proceed to the next step.
 - **Atomic Commits:** Split work into small, logical, conventional commits (e.g., infra, target app, backend, tests/docs) rather than one massive commit. Do not push to remote unless asked.
