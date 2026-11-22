@@ -30,10 +30,14 @@ clean:
 logs:
     docker compose logs -f
 
-# Run demo_target baseline tests and backend Tier 1/2 tests
+# Run demo_target baseline tests and backend Tier 1/2 tests ($0, no live LLM calls)
 test:
     uv run pytest demo_target/tests
-    uv run pytest backend/tests
+    uv run pytest backend/tests -m "not live_eval"
+
+# Run opt-in Tier 3 live LLM benchmark evals (EVAL-01..05)
+eval filter="":
+    uv run pytest backend/tests/eval_benchmark.py -m live_eval -v -s {{ if filter != "" { "-k " + filter } else { "" } }}
 
 # Reset the live bundled demo_target SQLite database
 reset-target url="http://127.0.0.1:8081":
@@ -51,4 +55,4 @@ deploy:
         --memory=4Gi \
         --timeout=300 \
         --no-cpu-throttling \
-        --set-env-vars="OPENROUTER_MODEL=${OPENROUTER_MODEL:-google/gemini-3.8-flash},LANGGRAPH_STRICT_MSGPACK=true,DEMO_TARGET_HOST=127.0.0.1,DEMO_TARGET_PORT=8081,DEMO_TARGET_REPO_PATH=/tmp/demo_target_repo,MANAGE_DEMO_TARGET=true,DATABASE_URL=${PROD_DATABASE_URL:?Set PROD_DATABASE_URL in .env},OPENROUTER_API_KEY=${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in .env}"
+        --set-env-vars="LLM_PROVIDER=${LLM_PROVIDER:-auto},OPENROUTER_MODEL=${OPENROUTER_MODEL:-google/gemini-3.8-flash},GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash},LANGGRAPH_STRICT_MSGPACK=true,DEMO_TARGET_HOST=127.0.0.1,DEMO_TARGET_PORT=8081,DEMO_TARGET_REPO_PATH=/tmp/demo_target_repo,MANAGE_DEMO_TARGET=true,DATABASE_URL=${PROD_DATABASE_URL:?Set PROD_DATABASE_URL in .env},OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-},GEMINI_API_KEY=${GEMINI_API_KEY:-}"

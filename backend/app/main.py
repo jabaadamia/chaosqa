@@ -16,7 +16,7 @@ from typing import Any, Literal
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 import httpx
 from pydantic import BaseModel, Field, field_validator
 from sse_starlette.sse import EventSourceResponse
@@ -301,6 +301,7 @@ def create_app(
             "status": "ok" if healthy else "degraded",
             "postgres": "ok" if postgres_ok else "error",
             "demo_target": "ok" if demo_target_ok else "error",
+            "demo_target_url": f"http://{cfg.demo_target_host}:{cfg.demo_target_port}",
             "demo_target_repo_initialized": repo_initialized,
             "llm_provider": cfg.resolved_llm_provider(),
             "llm_model": cfg.resolved_llm_model(),
@@ -448,6 +449,27 @@ def create_app(
             "run_status": "failed" if final_state.get("error") else "completed",
         }
 
+    @application.get("/api/runs/{run_id}/findings/{finding_id}/screenshot")
+    async def get_finding_screenshot(run_id: str, finding_id: str) -> FileResponse:
+        db = _get_db()
+        findings = await db.list_findings(run_id)
+        finding = next((f for f in findings if f["id"] == finding_id), None)
+        if finding is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
+        evidence = finding.get("evidence") or {}
+        shot_str = evidence.get("screenshot_path") if isinstance(evidence, dict) else None
+        if not shot_str:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Screenshot not available")
+        artifacts_root = Path("/tmp/chaosqa_artifacts").resolve()
+        shot_path = Path(shot_str).resolve()
+        try:
+            shot_path.relative_to(artifacts_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid screenshot path") from exc
+        if not shot_path.is_file():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Screenshot file expired")
+        return FileResponse(shot_path, media_type="image/jpeg")
+
     @application.get("/api/runs/{run_id}/stream")
     async def stream_run(run_id: str, request: Request) -> EventSourceResponse:
         db = _get_db()
@@ -472,6 +494,31 @@ def create_app(
                             }
                         ),
                     }
+                if run["status"] == "awaiting_approval":
+                    pending = next(
+                        (f for f in reversed(findings) if f["status"] == "fix_verified"),
+                        findings[-1] if findings else None,
+                    )
+                    if pending is not None:
+                        yield {
+                            "event": "interrupt",
+                            "id": str(len(findings)),
+                            "data": json.dumps(
+                                {
+                                    "seq": len(findings),
+                                    "type": "interrupt",
+                                    "payload": {
+                                        "run_id": run_id,
+                                        "finding_id": pending["id"],
+                                        "title": pending["title"],
+                                        "summary": pending["summary"],
+                                        "patch_diff": pending.get("patch_diff"),
+                                        "verify_output": pending.get("verify_output"),
+                                    },
+                                }
+                            ),
+                        }
+                        return
                 yield {
                     "event": "done",
                     "id": str(len(findings)),
