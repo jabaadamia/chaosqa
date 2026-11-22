@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
+import json
 import logging
 import os
 from pathlib import Path
@@ -9,19 +12,51 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, Literal
+import uuid
 
-from fastapi import FastAPI, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 import httpx
+from pydantic import BaseModel, Field, field_validator
+from sse_starlette.sse import EventSourceResponse
 
+from backend.app.agent.events import RunEventBus
+from backend.app.agent.graph import run_blackbox_agent
 from backend.app.config import Settings, get_settings
 from backend.app.db import DatabaseManager
+from backend.app.llm import OpenRouterClient
 
 logger = logging.getLogger("chaosqa")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUNDLED_DEMO_TARGET_DIR = REPO_ROOT / "demo_target"
+
+
+class CreateRunRequest(BaseModel):
+    target_url: str = Field(..., min_length=1)
+    goal: str = Field(default="")
+    mode: Literal["blackbox", "whitebox"] = Field(default="blackbox")
+    repo_path: str | None = Field(default=None)
+    stop_on_first_bug: bool = Field(default=False)
+
+    @field_validator("target_url")
+    @classmethod
+    def validate_target_url(cls, v: str) -> str:
+        url = v.strip()
+        if not (url.startswith("http://") or url.startswith("https://")):
+            raise ValueError("target_url must start with http:// or https://")
+        return url
+
+
+def _serialize_row(row: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in row.items():
+        if isinstance(val, datetime):
+            out[key] = val.isoformat()
+        else:
+            out[key] = val
+    return out
 
 
 def init_demo_target_repo(
@@ -154,7 +189,11 @@ def stop_subprocess(proc: subprocess.Popen[bytes] | None) -> None:
         proc.wait(timeout=5)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    llm_factory: Callable[[Settings], OpenRouterClient] | None = None,
+) -> FastAPI:
     cfg = settings or get_settings()
 
     @asynccontextmanager
@@ -163,6 +202,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 
         db = DatabaseManager(cfg)
+        events = RunEventBus()
         demo_proc: subprocess.Popen[bytes] | None = None
         repo_path = Path(cfg.demo_target_repo_path)
 
@@ -184,19 +224,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             application.state.settings = cfg
             application.state.db = db
+            application.state.events = events
+            application.state.llm_factory = llm_factory
             application.state.demo_target_process = demo_proc
             application.state.demo_target_repo_path = repo_path
             yield
         finally:
+            await events.cancel_all()
             stop_subprocess(demo_proc)
             await db.close()
 
     application = FastAPI(
         title="ChaosQA",
         description="Autonomous QA and self-healing agent backend.",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
     )
+
+    def _get_db() -> DatabaseManager:
+        db: DatabaseManager | None = getattr(application.state, "db", None)
+        if db is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Database is not initialized",
+            )
+        return db
+
+    def _get_events() -> RunEventBus:
+        events: RunEventBus | None = getattr(application.state, "events", None)
+        if events is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Event bus is not initialized",
+            )
+        return events
 
     @application.get("/health")
     async def health() -> JSONResponse:
@@ -240,6 +301,150 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
         code = status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE
         return JSONResponse(status_code=code, content=body)
+
+    @application.post("/api/runs", status_code=status.HTTP_201_CREATED)
+    async def create_run(req: CreateRunRequest) -> dict[str, Any]:
+        db = _get_db()
+        events = _get_events()
+
+        run_id = f"run_{uuid.uuid4().hex[:12]}"
+        thread_id = f"thread_{run_id}"
+        repo_path = req.repo_path
+        if req.mode == "whitebox" and not repo_path:
+            repo_path = cfg.demo_target_repo_path
+
+        await db.create_run(
+            run_id=run_id,
+            thread_id=thread_id,
+            mode=req.mode,
+            target_url=req.target_url,
+            repo_path=repo_path,
+            goal=req.goal,
+            status="running",
+        )
+        events.create_channel(run_id)
+
+        factory: Callable[[Settings], OpenRouterClient] | None = getattr(
+            application.state, "llm_factory", None
+        )
+        llm_client = factory(cfg) if factory is not None else None
+
+        async def _runner() -> None:
+            try:
+                await run_blackbox_agent(
+                    run_id=run_id,
+                    thread_id=thread_id,
+                    target_url=req.target_url,
+                    settings=cfg,
+                    events=events,
+                    db=db,
+                    llm_client=llm_client,
+                    mode=req.mode,
+                    repo_path=repo_path,
+                    goal=req.goal,
+                    stop_on_first_bug=req.stop_on_first_bug,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Unhandled error in background run %s", run_id)
+
+        task = asyncio.create_task(_runner(), name=f"chaosqa-{run_id}")
+        events.register_task(run_id, task)
+
+        return {
+            "run_id": run_id,
+            "thread_id": thread_id,
+            "status": "running",
+        }
+
+    @application.get("/api/runs")
+    async def list_runs(limit: int = 50) -> dict[str, Any]:
+        db = _get_db()
+        rows = await db.list_runs(limit=max(1, min(limit, 200)))
+        return {"runs": [_serialize_row(r) for r in rows]}
+
+    @application.get("/api/runs/{run_id}")
+    async def get_run(run_id: str) -> dict[str, Any]:
+        db = _get_db()
+        run = await db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+        findings = await db.list_findings(run_id)
+        result = _serialize_row(run)
+        result["findings"] = [_serialize_row(f) for f in findings]
+        return result
+
+    @application.post("/api/runs/{run_id}/stop")
+    async def stop_run(run_id: str) -> dict[str, Any]:
+        db = _get_db()
+        events = _get_events()
+        run = await db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+
+        cancelled = await events.cancel(run_id)
+        if cancelled:
+            await db.update_run(run_id, status="cancelled", error="Run cancelled by user")
+            return {"run_id": run_id, "status": "cancelled", "cancelled": True}
+
+        return {"run_id": run_id, "status": run["status"], "cancelled": False}
+
+    @application.get("/api/runs/{run_id}/stream")
+    async def stream_run(run_id: str, request: Request) -> EventSourceResponse:
+        db = _get_db()
+        events = _get_events()
+
+        if not events.has_channel(run_id):
+            run = await db.get_run(run_id)
+            if run is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+            findings = await db.list_findings(run_id)
+
+            async def _historical_gen():
+                for idx, finding in enumerate(findings):
+                    yield {
+                        "event": "finding",
+                        "id": str(idx),
+                        "data": json.dumps(
+                            {
+                                "seq": idx,
+                                "type": "finding",
+                                "payload": _serialize_row(finding),
+                            }
+                        ),
+                    }
+                yield {
+                    "event": "done",
+                    "id": str(len(findings)),
+                    "data": json.dumps(
+                        {
+                            "seq": len(findings),
+                            "type": "done",
+                            "payload": {
+                                "run_id": run_id,
+                                "status": run["status"],
+                                "step_count": run["step_count"],
+                                "total_cost_usd": run["total_cost_usd"],
+                                "error": run.get("error"),
+                            },
+                        }
+                    ),
+                }
+
+            return EventSourceResponse(_historical_gen())
+
+        async def _live_gen():
+            async for event in events.subscribe(run_id):
+                if await request.is_disconnected():
+                    break
+                yield {
+                    "event": event["type"],
+                    "id": str(event["seq"]),
+                    "data": json.dumps(event),
+                }
+
+        return EventSourceResponse(_live_gen())
 
     return application
 
