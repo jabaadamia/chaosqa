@@ -25,9 +25,11 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
    - `server_errors = []`
    - `page.on("response", lambda res: server_errors.append((res.status, res.url)) if res.status >= 500 else None)`
 6. Reproduce the exact bug using resilient Playwright locators (`get_by_role`, `get_by_label`, `get_by_placeholder`).
+   - CRITICAL Playwright API rule: `name=` in `get_by_role()`, `get_by_label()`, or `get_by_placeholder()` accepts ONLY a plain `str` or `re.compile(...)` (never pass a `lambda` or Python function as `name=`).
    - Note: `<input type="number">` has ARIA role `"spinbutton"` (or locate via `get_by_label(...)`).
    - After triggering an async UI action (click/submit/change), ALWAYS wait explicitly for the async response (`with page.expect_response(lambda r: "/api/" in r.url): ...` or `page.wait_for_timeout(500)` after the action) before asserting. NEVER rely solely on `page.wait_for_load_state("networkidle")` after a click — in SPAs it can return immediately before `fetch()` completes!
-   - If you fill a number/text input whose update triggers on `change`, call `.blur()` after `.fill(...)` and wait for networkidle.
+   - If you fill a number/text input whose update triggers on `change`, call `.blur()` after `.fill(...)` and wait for the async response/networkidle.
+   - For rapid double-submit / duplicate-order race bugs, trigger two rapid submissions (e.g., `locator.dblclick()` or two rapid clicks via `page.evaluate`) and wait for responses before asserting order count or remaining stock consistency.
 7. Assert the EXPECTED HEALTHY BEHAVIOR so that:
    - On the buggy app, the test FAILS with a clear `AssertionError` (RED).
    - Once the bug is fixed, the exact same test PASSES (GREEN).

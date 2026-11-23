@@ -7,6 +7,7 @@ from typing import Any
 from backend.app.agent.context import RunContext
 from backend.app.agent.parsing import extract_json_object
 from backend.app.agent.state import ActionRecord, AgentState, Finding
+from backend.app.browser.driver import detect_bot_challenge, format_navigation_error
 from backend.app.llm import BudgetExceededError
 
 logger = logging.getLogger("chaosqa.explorer")
@@ -179,7 +180,29 @@ def make_explorer_node(ctx: RunContext):
 
         # Initial navigation on first entry
         if not visited_urls:
-            obs = await ctx.driver.goto(state["target_url"], include_screenshot=True)
+            try:
+                obs = await ctx.driver.goto(state["target_url"], include_screenshot=True)
+            except Exception as exc:
+                friendly = format_navigation_error(state["target_url"], exc)
+                logger.warning("Initial navigation failed for %s: %s", state["target_url"], exc)
+                await ctx.events.emit(
+                    ctx.run_id,
+                    "step",
+                    {
+                        "node": "explorer",
+                        "step": 0,
+                        "max_steps": state["max_steps"],
+                        "thought": friendly,
+                        "action": "navigate",
+                        "target": state["target_url"],
+                        "url": state["target_url"],
+                        "error": friendly,
+                        "cost_usd": state["total_cost_usd"],
+                    },
+                )
+                await ctx.events.emit(ctx.run_id, "error", {"message": friendly})
+                return {"error": friendly}
+
             visited_urls.append(obs.url)
             if obs.screenshot_b64:
                 await ctx.events.emit(
@@ -187,6 +210,32 @@ def make_explorer_node(ctx: RunContext):
                     "screenshot",
                     {"step": 0, "url": obs.url, "image_b64": obs.screenshot_b64},
                 )
+
+            bot_block = detect_bot_challenge(obs.title, obs.aria_snapshot, obs.http_errors)
+            if bot_block is not None:
+                logger.warning("Bot/CAPTCHA gate detected on %s: %s", obs.url, bot_block)
+                await ctx.events.emit(
+                    ctx.run_id,
+                    "step",
+                    {
+                        "node": "explorer",
+                        "step": 0,
+                        "max_steps": state["max_steps"],
+                        "thought": bot_block,
+                        "action": "blocked",
+                        "target": obs.url,
+                        "url": obs.url,
+                        "error": bot_block,
+                        "http_errors": obs.http_errors,
+                        "cost_usd": state["total_cost_usd"],
+                    },
+                )
+                await ctx.events.emit(ctx.run_id, "error", {"message": bot_block})
+                return {
+                    "visited_urls": visited_urls,
+                    "error": bot_block,
+                }
+
             load_bug = _detect_severe_post_action_bug(
                 action_desc=f"navigate {state['target_url']}",
                 console_errors=obs.console_errors,

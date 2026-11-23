@@ -134,6 +134,83 @@ def truncate_aria_snapshot(snapshot: str, max_chars: int = ARIA_MAX_CHARS) -> st
     return f"{candidate}{_TRUNCATION_SUFFIX}"
 
 
+_BOT_CHALLENGE_TITLES: tuple[str, ...] = (
+    "just a moment...",
+    "attention required! | cloudflare",
+    "ddos-guard",
+    "human verification",
+    "bot verification",
+    "are you a robot",
+    "verify you are human",
+)
+
+_BOT_CHALLENGE_BODY_MARKERS: tuple[str, ...] = (
+    "verify you are human",
+    "checking your browser before accessing",
+    "checking if the site connection is secure",
+    "enable javascript and cookies to continue",
+    "performing security verification",
+    "please complete the security check",
+    "unusual traffic from your computer",
+    "complete the captcha",
+    "cloudflare ray id",
+)
+
+
+def detect_bot_challenge(
+    title: str,
+    aria_snapshot: str,
+    http_errors: list[dict[str, Any]] | None = None,
+) -> str | None:
+    """Detect unmistakable anti-bot / CAPTCHA interstitials so ChaosQA stops cleanly."""
+    clean_title = (title or "").strip().lower()
+    clean_aria = (aria_snapshot or "").strip().lower()
+    is_short_interstitial = len(clean_aria) < 1500
+
+    for marker in _BOT_CHALLENGE_TITLES:
+        if marker in clean_title:
+            return (
+                f"Target URL is gated by an anti-bot or CAPTCHA challenge (page title: {title!r}) "
+                "and cannot be tested automatically."
+            )
+
+    if is_short_interstitial:
+        for marker in _BOT_CHALLENGE_BODY_MARKERS:
+            if marker in clean_aria:
+                return (
+                    f"Target URL is gated by an anti-bot or CAPTCHA challenge (matched {marker!r}) "
+                    "and cannot be tested automatically."
+                )
+        if "access denied" in clean_title and any(
+            int(e.get("status", 0)) in (403, 429, 503) for e in (http_errors or [])
+        ):
+            return (
+                f"Target URL blocked automated access (HTTP 403/429/503, page title: {title!r}) "
+                "and cannot be tested automatically."
+            )
+
+    return None
+
+
+def format_navigation_error(url: str, exc: Exception) -> str:
+    """Translate raw Playwright goto() exceptions into a clean user-facing error message."""
+    raw = str(exc)
+    first_line = raw.splitlines()[0].strip() if raw else type(exc).__name__
+    upper = raw.upper()
+
+    if "ERR_NAME_NOT_RESOLVED" in upper:
+        return f"Target URL is unreachable (DNS lookup failed): {url}"
+    if "ERR_CONNECTION_REFUSED" in upper:
+        return f"Target URL refused connection (is the server running?): {url}"
+    if "ERR_CONNECTION_TIMED_OUT" in upper or isinstance(exc, PlaywrightTimeoutError) or "TIMEOUT" in upper:
+        return f"Target URL timed out while loading: {url}"
+    if "ERR_CERT_" in upper or "ERR_SSL_" in upper:
+        return f"Target URL failed TLS/SSL certificate validation: {url}"
+    if "ERR_INTERNET_DISCONNECTED" in upper or "ERR_NETWORK" in upper or "ERR_ADDRESS_UNREACHABLE" in upper:
+        return f"Network error reaching target URL: {url}"
+    return f"Failed to load target URL ({url}): {first_line}"
+
+
 @dataclass
 class BrowserObservation:
     url: str
