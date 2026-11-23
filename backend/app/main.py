@@ -378,6 +378,13 @@ def create_app(
         rows = await db.list_runs(limit=max(1, min(limit, 200)))
         return {"runs": [_serialize_row(r) for r in rows]}
 
+    @application.get("/api/analytics")
+    async def get_analytics(days: int = 14) -> dict[str, Any]:
+        db = _get_db()
+        data = await db.get_analytics(days=days)
+        data["recent_runs"] = [_serialize_row(r) for r in data["recent_runs"]]
+        return data
+
     @application.get("/api/runs/{run_id}")
     async def get_run(run_id: str) -> dict[str, Any]:
         db = _get_db()
@@ -559,6 +566,8 @@ def create_app(
         return EventSourceResponse(_live_gen())
 
     @application.get("/", include_in_schema=False)
+    @application.get("/analytics", include_in_schema=False)
+    @application.get("/history", include_in_schema=False)
     async def dashboard() -> FileResponse:
         return FileResponse(DASHBOARD_STATIC_DIR / "index.html", media_type="text/html")
 

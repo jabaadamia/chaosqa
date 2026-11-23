@@ -12,14 +12,17 @@ async def test_dashboard_root_and_static_assets() -> None:
     app = create_app(Settings(manage_demo_target=False))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        root = await client.get("/")
-        assert root.status_code == 200
-        assert "text/html" in root.headers["content-type"]
-        assert "ChaosQA" in root.text
-        assert '/static/app.js' in root.text
+        for route in ("/", "/analytics", "/history"):
+            page = await client.get(route)
+            assert page.status_code == 200, f"Expected 200 for {route}"
+            assert "text/html" in page.headers["content-type"]
+            assert "ChaosQA" in page.text
+            assert "/static/app.js" in page.text
 
         for asset, expected_mime in (
             ("/static/app.js", "javascript"),
+            ("/static/analytics.js", "javascript"),
+            ("/static/charts.js", "javascript"),
             ("/static/api.js", "javascript"),
             ("/static/diff.js", "javascript"),
             ("/static/findings.js", "javascript"),

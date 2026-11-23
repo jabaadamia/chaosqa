@@ -186,7 +186,12 @@ class DatabaseManager:
                 """
                 SELECT
                     r.*,
-                    COUNT(f.id) AS finding_count
+                    COUNT(f.id) AS finding_count,
+                    COUNT(f.id) FILTER (
+                        WHERE f.status IN ('repro_verified', 'patching', 'fix_verified', 'approved', 'rejected')
+                    ) AS verified_count,
+                    COUNT(f.id) FILTER (WHERE f.status = 'approved') AS approved_count,
+                    GREATEST(0.0, EXTRACT(EPOCH FROM (r.updated_at - r.created_at)))::DOUBLE PRECISION AS duration_seconds
                 FROM runs r
                 LEFT JOIN findings f ON f.run_id = r.id
                 GROUP BY r.id
@@ -197,6 +202,163 @@ class DatabaseManager:
             )
             rows = await cur.fetchall()
             return [dict(r) for r in rows]
+
+    async def get_analytics(self, days: int = 14) -> dict[str, Any]:
+        """Aggregate run, finding, token, and USD spend metrics from Postgres."""
+        assert self.pool is not None
+        clamped_days = max(1, min(days, 90))
+        async with self.pool.connection() as conn:
+            run_cur = await conn.execute(
+                """
+                SELECT
+                    COUNT(*)::INTEGER AS total_runs,
+                    COUNT(*) FILTER (WHERE status = 'completed')::INTEGER AS completed_runs,
+                    COUNT(*) FILTER (WHERE status = 'failed')::INTEGER AS failed_runs,
+                    COUNT(*) FILTER (WHERE status = 'cancelled')::INTEGER AS cancelled_runs,
+                    COUNT(*) FILTER (WHERE status IN ('running', 'awaiting_approval'))::INTEGER AS active_runs,
+                    COUNT(*) FILTER (WHERE mode = 'whitebox')::INTEGER AS whitebox_runs,
+                    COUNT(*) FILTER (WHERE mode = 'blackbox')::INTEGER AS blackbox_runs,
+                    COALESCE(SUM(total_input_tokens), 0)::BIGINT AS total_input_tokens,
+                    COALESCE(SUM(total_output_tokens), 0)::BIGINT AS total_output_tokens,
+                    COALESCE(SUM(total_cost_usd), 0.0)::DOUBLE PRECISION AS total_cost_usd,
+                    COALESCE(AVG(total_cost_usd), 0.0)::DOUBLE PRECISION AS avg_cost_usd,
+                    COALESCE(AVG(step_count), 0.0)::DOUBLE PRECISION AS avg_steps,
+                    COALESCE(
+                        AVG(GREATEST(0.0, EXTRACT(EPOCH FROM (updated_at - created_at))))
+                        FILTER (WHERE status IN ('completed', 'failed', 'cancelled')),
+                        0.0
+                    )::DOUBLE PRECISION AS avg_duration_seconds
+                FROM runs
+                """
+            )
+            run_summary = dict(await run_cur.fetchone() or {})
+
+            finding_cur = await conn.execute(
+                """
+                SELECT
+                    COUNT(*)::INTEGER AS total_findings,
+                    COUNT(*) FILTER (
+                        WHERE status IN ('repro_verified', 'patching', 'fix_verified', 'approved', 'rejected')
+                    )::INTEGER AS verified_findings,
+                    COUNT(*) FILTER (WHERE status IN ('fix_verified', 'approved'))::INTEGER AS fixed_findings,
+                    COUNT(*) FILTER (WHERE status = 'approved')::INTEGER AS approved_findings,
+                    COUNT(*) FILTER (WHERE status = 'discarded')::INTEGER AS discarded_findings
+                FROM findings
+                """
+            )
+            finding_summary = dict(await finding_cur.fetchone() or {})
+
+            daily_cur = await conn.execute(
+                """
+                WITH run_days AS (
+                    SELECT
+                        TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                        COUNT(*)::INTEGER AS total_runs,
+                        COUNT(*) FILTER (WHERE mode = 'whitebox')::INTEGER AS whitebox_runs,
+                        COUNT(*) FILTER (WHERE mode = 'blackbox')::INTEGER AS blackbox_runs,
+                        COALESCE(SUM(total_cost_usd), 0.0)::DOUBLE PRECISION AS total_cost_usd,
+                        COALESCE(SUM(total_input_tokens + total_output_tokens), 0)::BIGINT AS total_tokens
+                    FROM runs
+                    WHERE created_at >= NOW() - (%s || ' days')::INTERVAL
+                    GROUP BY 1
+                ),
+                finding_days AS (
+                    SELECT
+                        TO_CHAR(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                        COUNT(f.id) FILTER (
+                            WHERE f.status IN ('repro_verified', 'patching', 'fix_verified', 'approved', 'rejected')
+                        )::INTEGER AS verified_bugs
+                    FROM runs r
+                    LEFT JOIN findings f ON f.run_id = r.id
+                    WHERE r.created_at >= NOW() - (%s || ' days')::INTERVAL
+                    GROUP BY 1
+                )
+                SELECT
+                    rd.day AS date,
+                    rd.total_runs,
+                    rd.whitebox_runs,
+                    rd.blackbox_runs,
+                    COALESCE(fd.verified_bugs, 0)::INTEGER AS verified_bugs,
+                    rd.total_cost_usd,
+                    rd.total_tokens
+                FROM run_days rd
+                LEFT JOIN finding_days fd ON fd.day = rd.day
+                ORDER BY rd.day ASC
+                """,
+                (str(clamped_days), str(clamped_days)),
+            )
+            daily = [dict(r) for r in await daily_cur.fetchall()]
+
+            recent_cur = await conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT
+                        r.id,
+                        r.mode,
+                        r.status,
+                        r.target_url,
+                        r.step_count,
+                        r.total_input_tokens AS input_tokens,
+                        r.total_output_tokens AS output_tokens,
+                        r.total_cost_usd AS cost_usd,
+                        GREATEST(0.0, EXTRACT(EPOCH FROM (r.updated_at - r.created_at)))::DOUBLE PRECISION AS duration_seconds,
+                        COUNT(f.id) FILTER (
+                            WHERE f.status IN ('repro_verified', 'patching', 'fix_verified', 'approved', 'rejected')
+                        )::INTEGER AS verified_count,
+                        r.created_at
+                    FROM runs r
+                    LEFT JOIN findings f ON f.run_id = r.id
+                    GROUP BY r.id
+                    ORDER BY r.created_at DESC
+                    LIMIT 20
+                ) sub
+                ORDER BY sub.created_at ASC
+                """
+            )
+            recent_runs = [dict(r) for r in await recent_cur.fetchall()]
+
+            cat_cur = await conn.execute(
+                """
+                SELECT category AS label, COUNT(*)::INTEGER AS count
+                FROM findings
+                WHERE status IN ('repro_verified', 'patching', 'fix_verified', 'approved', 'rejected')
+                GROUP BY category
+                ORDER BY count DESC, category ASC
+                """
+            )
+            by_category = [dict(r) for r in await cat_cur.fetchall()]
+
+            sev_cur = await conn.execute(
+                """
+                SELECT severity AS label, COUNT(*)::INTEGER AS count
+                FROM findings
+                WHERE status IN ('repro_verified', 'patching', 'fix_verified', 'approved', 'rejected')
+                GROUP BY severity
+                ORDER BY count DESC, severity ASC
+                """
+            )
+            by_severity = [dict(r) for r in await sev_cur.fetchall()]
+
+            status_cur = await conn.execute(
+                """
+                SELECT status AS label, COUNT(*)::INTEGER AS count
+                FROM runs
+                GROUP BY status
+                ORDER BY count DESC, status ASC
+                """
+            )
+            by_status = [dict(r) for r in await status_cur.fetchall()]
+
+        return {
+            "summary": {**run_summary, **finding_summary},
+            "daily": daily,
+            "recent_runs": recent_runs,
+            "breakdowns": {
+                "by_category": by_category,
+                "by_severity": by_severity,
+                "by_status": by_status,
+            },
+        }
 
     async def upsert_finding(self, run_id: str, finding: dict[str, Any]) -> dict[str, Any]:
         assert self.pool is not None

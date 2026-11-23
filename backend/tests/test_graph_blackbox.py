@@ -369,9 +369,20 @@ async def test_blackbox_api_postgres_checkpoints_sse_and_stop(
             assert len(detail["action_history"]) >= 2
             assert detail["action_history"][0]["action"] == "fill"
 
-            # Verify GET /api/runs lists the run
+            # Verify GET /api/runs lists the run and GET /api/analytics aggregates it
             listed = (await client.get("/api/runs")).json()["runs"]
-            assert any(r["id"] == run_id and r["finding_count"] == 1 for r in listed)
+            assert any(
+                r["id"] == run_id and r["finding_count"] == 1 and r["verified_count"] == 1
+                for r in listed
+            )
+            analytics_res = await client.get("/api/analytics?days=14")
+            assert analytics_res.status_code == 200
+            analytics = analytics_res.json()
+            assert analytics["summary"]["total_runs"] >= 1
+            assert analytics["summary"]["verified_findings"] >= 1
+            assert any(r["id"] == run_id for r in analytics["recent_runs"])
+            assert len(analytics["daily"]) >= 1
+            assert len(analytics["breakdowns"]["by_status"]) >= 1
 
             # Verify Postgres LangGraph checkpoints were actually persisted for thread_id
             db = app.state.db
