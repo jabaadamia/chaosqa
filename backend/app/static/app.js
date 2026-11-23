@@ -1,10 +1,10 @@
-// ChaosQA dashboard controller: command bar, SSE stream, trace, findings, HITL gate, history.
+// ChaosQA dashboard controller: command bar, SSE stream, trace, findings, HITL gate, analytics view.
+import { createAnalyticsController } from "./analytics.js";
 import {
   createRun,
   findingScreenshotUrl,
   getHealth,
   getRun,
-  listRuns,
   openRunStream,
   stopRun,
   submitDecision,
@@ -13,15 +13,12 @@ import { isVerified, renderFindingCard } from "./findings.js";
 import {
   CHEVRON,
   applyBadge,
-  badgeHtml,
   copyText,
   downloadText,
   escapeHtml,
-  formatRelative,
   formatTime,
   formatUsd,
   runBadgeMeta,
-  shortUrl,
 } from "./ui.js";
 
 const STAGES = ["explorer", "reproducer", "fixer", "verifier", "human_gate"];
@@ -31,6 +28,8 @@ const DEFAULT_MAX_STEPS = 12;
 
 const $ = (id) => document.getElementById(id);
 const els = {
+  workspaceView: $("workspace-view"),
+  analyticsLivePill: $("analytics-live-pill"),
   form: $("run-form"),
   healthDot: $("health-dot"),
   healthModel: $("health-model"),
@@ -45,11 +44,6 @@ const els = {
   telemetry: $("telemetry"),
   runStatus: $("run-status"),
   historyBtn: $("history-btn"),
-  historyDrawer: $("history-drawer"),
-  historyOverlay: $("history-overlay"),
-  historyList: $("history-list"),
-  historyClose: $("history-close"),
-  historyRefresh: $("history-refresh"),
   browserUrl: $("browser-url"),
   browserFrame: $("browser-frame"),
   browserEmpty: $("browser-empty"),
@@ -167,6 +161,12 @@ function renderTelemetry() {
   else if (state.status === "awaiting_approval") live = "paused";
   els.liveIndicator.dataset.state = live;
   els.liveLabel.textContent = live.toUpperCase();
+  if (els.analyticsLivePill) {
+    const showPill = active || state.status === "awaiting_approval";
+    els.analyticsLivePill.classList.toggle("hidden", !showPill);
+    els.analyticsLivePill.textContent =
+      state.status === "awaiting_approval" ? "APPROVAL NEEDED" : `LIVE · STEP ${state.step}/${state.maxSteps}`;
+  }
   renderPipeline();
 }
 
@@ -452,7 +452,7 @@ function handleEvent(evt) {
       renderFindings();
       const runId = state.runId;
       syncRunFromRest(runId).catch(() => {});
-      if (els.historyDrawer.dataset.open === "true") refreshHistory();
+      if (analytics.isOpen()) analytics.refresh();
       break;
     }
     default:
@@ -614,48 +614,32 @@ async function loadRun(runId) {
   }
 }
 
-// ───────────────────────── History drawer ─────────────────────────
-function setHistoryOpen(open) {
-  els.historyDrawer.dataset.open = String(open);
-  els.historyDrawer.setAttribute("aria-hidden", String(!open));
-  els.historyOverlay.classList.toggle("hidden", !open);
-  els.historyBtn.setAttribute("aria-expanded", String(open));
-  if (open) refreshHistory();
-}
-
-async function refreshHistory() {
-  els.historyList.innerHTML = `<p class="px-4 py-6 text-[12.5px] text-ink-faint">Loading runs…</p>`;
-  try {
-    const { runs } = await listRuns(50);
-    state.historyRuns = runs || [];
-    if (!state.historyRuns.length) {
-      els.historyList.innerHTML = `<p class="px-4 py-10 text-center text-[12.5px] text-ink-faint">No runs yet.</p>`;
-      return;
-    }
-    els.historyList.innerHTML = state.historyRuns
-      .map(
-        (r) => `
-        <button type="button" class="history-row" data-run-id="${escapeHtml(r.id)}" data-active="${r.id === state.runId}">
-          <div class="flex items-center gap-2">
-            <span class="badge badge-outline">${r.mode === "whitebox" ? "WHITE-BOX" : "BLACK-BOX"}</span>
-            ${badgeHtml(runBadgeMeta(r.status))}
-            <span class="ml-auto font-mono text-[11px] text-ink-faint">${escapeHtml(formatRelative(r.created_at))}</span>
-          </div>
-          <p class="mt-2 font-mono text-[12px] text-ink truncate">${escapeHtml(shortUrl(r.target_url))}</p>
-          ${r.goal ? `<p class="mt-0.5 text-[12px] text-ink-muted truncate">${escapeHtml(r.goal)}</p>` : ""}
-          <div class="mt-1.5 flex items-center gap-3 font-mono text-[11px] text-ink-faint">
-            <span>${escapeHtml(r.id)}</span>
-            <span>${Number(r.finding_count || 0)} finding${Number(r.finding_count) === 1 ? "" : "s"}</span>
-            <span>${r.step_count ?? 0} steps</span>
-            <span class="ml-auto text-ink-muted">${formatUsd(r.total_cost_usd)}</span>
-          </div>
-        </button>`
-      )
-      .join("");
-  } catch (err) {
-    els.historyList.innerHTML = `<p class="px-4 py-6 text-[12.5px] text-[#F85149]">Failed to load history: ${escapeHtml(err.message)}</p>`;
+// ───────────────────────── View navigation (Workspace <-> Analytics) ─────────────────────────
+function showWorkspace({ pushUrl = true } = {}) {
+  analytics.close();
+  els.workspaceView.classList.remove("hidden");
+  if (pushUrl && (location.pathname === "/analytics" || location.pathname === "/history")) {
+    const hash = state.runId ? `#run=${encodeURIComponent(state.runId)}` : "";
+    history.pushState(null, "", `/${hash}`);
   }
 }
+
+function showAnalytics({ pushUrl = true, preferredRunId = null } = {}) {
+  els.workspaceView.classList.add("hidden");
+  analytics.open(preferredRunId || state.runId);
+  if (pushUrl && location.pathname !== "/analytics") {
+    history.pushState(null, "", "/analytics");
+  }
+}
+
+const analytics = createAnalyticsController({
+  onBackToWorkspace: () => showWorkspace(),
+  onOpenRunInWorkspace: (runId) => {
+    showWorkspace();
+    loadRun(runId);
+  },
+  onToast: toast,
+});
 
 // ───────────────────────── Wiring ─────────────────────────
 els.form.addEventListener("submit", startRun);
@@ -676,18 +660,14 @@ els.goalChips.addEventListener("click", (e) => {
   els.goal.focus();
 });
 
-els.historyBtn.addEventListener("click", () => setHistoryOpen(els.historyDrawer.dataset.open !== "true"));
-els.historyClose.addEventListener("click", () => setHistoryOpen(false));
-els.historyOverlay.addEventListener("click", () => setHistoryOpen(false));
-els.historyRefresh.addEventListener("click", refreshHistory);
-els.historyList.addEventListener("click", (e) => {
-  const row = e.target.closest("[data-run-id]");
-  if (!row) return;
-  setHistoryOpen(false);
-  loadRun(row.dataset.runId);
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && els.historyDrawer.dataset.open === "true") setHistoryOpen(false);
+els.historyBtn.addEventListener("click", () => showAnalytics());
+els.analyticsLivePill.addEventListener("click", () => showWorkspace());
+window.addEventListener("popstate", () => {
+  if (location.pathname === "/analytics" || location.pathname === "/history") {
+    showAnalytics({ pushUrl: false });
+  } else {
+    showWorkspace({ pushUrl: false });
+  }
 });
 
 // Finding card actions (buttons live inside <summary>, so suppress the toggle).
@@ -733,4 +713,8 @@ pollHealth();
 setInterval(pollHealth, 10000);
 
 const hashRun = new URLSearchParams(location.hash.slice(1)).get("run");
-if (hashRun) loadRun(hashRun);
+if (location.pathname === "/analytics" || location.pathname === "/history" || location.hash === "#analytics") {
+  showAnalytics({ pushUrl: false, preferredRunId: hashRun });
+} else if (hashRun) {
+  loadRun(hashRun);
+}

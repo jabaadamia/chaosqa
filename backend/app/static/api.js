@@ -46,6 +46,10 @@ export function listRuns(limit = 50) {
   return request(`/api/runs?limit=${limit}`);
 }
 
+export function getAnalytics(days = 14) {
+  return request(`/api/analytics?days=${days}`);
+}
+
 export function getRun(runId) {
   return request(`/api/runs/${encodeURIComponent(runId)}`);
 }
