@@ -27,7 +27,7 @@ Your job:
 Respond with a single JSON object (no prose outside JSON) matching this schema:
 {
   "thought": "Brief 1-2 sentence reasoning about what you observe and your next test step.",
-  "action": "click" | "fill" | "press" | "select" | "navigate" | "done",
+  "action": "click" | "dblclick" | "fill" | "press" | "select" | "navigate" | "done",
   "role": "ARIA role from the snapshot (e.g. button, textbox, spinbutton, link, combobox) or null",
   "name": "Exact accessible name/label from the snapshot, or null",
   "value": "String value for fill/select/press/navigate, or null",
@@ -41,7 +41,10 @@ Respond with a single JSON object (no prose outside JSON) matching this schema:
 
 Important tips:
 - Use exact `role` and `name` strings as shown in the ARIA snapshot (e.g. `<input type="number">` has role `"spinbutton"`).
+- Note ARIA snapshot syntax: `- textbox "Search"` has accessible name `"Search"`, whereas `- textbox: "abc"` is an **unlabeled** textbox whose current *value* is `"abc"` — target unlabeled inputs with `"name": null`, NOT `"name": "abc"`.
+- After filling a search or form input, remember to submit it (via `"action": "press"` with `"value": "Enter"` or clicking the submit button) before evaluating results.
 - If you already see concrete bug evidence in the current snapshot or errors (such as a negative total like `-48.00`), set `suspect_bug` immediately and set `action` to `"done"` (or no-op) so the Reproducer verifies it right away.
+- Use `"dblclick"` when testing rapid double-click / duplicate-submission behavior on a submit button.
 - If a previous action failed with a locator error, pick a different role/name directly from the ARIA snapshot."""
 
 
@@ -217,7 +220,7 @@ def make_explorer_node(ctx: RunContext):
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.0,
-                max_tokens=1536,
+                max_tokens=4096,
                 response_format={"type": "json_object"},
             )
         except BudgetExceededError as exc:

@@ -370,7 +370,7 @@ class BrowserDriver:
             candidates.append(self.page.get_by_label(clean_name))
             candidates.append(self.page.get_by_placeholder(clean_name, exact=True))
             candidates.append(self.page.get_by_placeholder(clean_name))
-            if action in ("click", "press"):
+            if action in ("click", "dblclick", "press"):
                 candidates.append(self.page.get_by_text(clean_name, exact=True))
                 candidates.append(self.page.get_by_text(clean_name))
 
@@ -389,6 +389,30 @@ class BrowserDriver:
                 except PlaywrightError:
                     continue
             return loc.first
+
+        # Fallback for unlabeled inputs where aria_snapshot shows `- textbox: "<current value>"`
+        # and the LLM mistakenly passes the current value as `name`.
+        if clean_name and action in ("fill", "press"):
+            fallback_roles = roles_to_try or ["textbox", "searchbox", "spinbutton"]
+            visible_inputs: list[Locator] = []
+            for r in fallback_roles:
+                role_loc = self.page.get_by_role(r)  # type: ignore[arg-type]
+                try:
+                    count = await role_loc.count()
+                except PlaywrightError:
+                    continue
+                for idx in range(min(count, 10)):
+                    nth = role_loc.nth(idx)
+                    try:
+                        if not await nth.is_visible():
+                            continue
+                        visible_inputs.append(nth)
+                        if (await nth.input_value(timeout=500)).strip() == clean_name:
+                            return nth
+                    except PlaywrightError:
+                        continue
+            if len(visible_inputs) == 1:
+                return visible_inputs[0]
 
         return None
 
@@ -438,6 +462,13 @@ class BrowserDriver:
                 if locator is None:
                     raise LookupError(f"Could not locate clickable element (role={role!r}, name={name!r})")
                 await locator.click(timeout=self.action_timeout_ms)
+                await self._settle()
+
+            elif norm_action == "dblclick":
+                locator = await self._resolve_locator(action="dblclick", role=role, name=name)
+                if locator is None:
+                    raise LookupError(f"Could not locate clickable element (role={role!r}, name={name!r})")
+                await locator.dblclick(timeout=self.action_timeout_ms)
                 await self._settle()
 
             elif norm_action == "fill":
