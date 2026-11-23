@@ -15,6 +15,7 @@ async def test_dashboard_root_and_static_assets() -> None:
         for route in ("/", "/analytics", "/history"):
             page = await client.get(route)
             assert page.status_code == 200, f"Expected 200 for {route}"
+            assert page.headers.get("cache-control") == "no-cache"
             assert "text/html" in page.headers["content-type"]
             assert "ChaosQA" in page.text
             assert "/static/app.js" in page.text
@@ -31,6 +32,7 @@ async def test_dashboard_root_and_static_assets() -> None:
         ):
             res = await client.get(asset)
             assert res.status_code == 200, f"Expected 200 for {asset}, got {res.status_code}"
+            assert res.headers.get("cache-control") == "no-cache"
             assert expected_mime in res.headers["content-type"], (
                 f"Unexpected content-type for {asset}: {res.headers['content-type']}"
             )

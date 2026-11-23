@@ -36,6 +36,15 @@ BUNDLED_DEMO_TARGET_DIR = REPO_ROOT / "demo_target"
 DASHBOARD_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+class RevalidatingStaticFiles(StaticFiles):
+    """Serve static assets with Cache-Control: no-cache so browsers always revalidate ETag."""
+
+    async def get_response(self, path: str, scope: Any) -> Any:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 class CreateRunRequest(BaseModel):
     target_url: str = Field(..., min_length=1)
     goal: str = Field(default="")
@@ -569,11 +578,15 @@ def create_app(
     @application.get("/analytics", include_in_schema=False)
     @application.get("/history", include_in_schema=False)
     async def dashboard() -> FileResponse:
-        return FileResponse(DASHBOARD_STATIC_DIR / "index.html", media_type="text/html")
+        return FileResponse(
+            DASHBOARD_STATIC_DIR / "index.html",
+            media_type="text/html",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     application.mount(
         "/static",
-        StaticFiles(directory=str(DASHBOARD_STATIC_DIR)),
+        RevalidatingStaticFiles(directory=str(DASHBOARD_STATIC_DIR)),
         name="static",
     )
 
