@@ -32,3 +32,20 @@ async def test_dashboard_root_and_static_assets() -> None:
                 f"Unexpected content-type for {asset}: {res.headers['content-type']}"
             )
             assert len(res.text) > 0
+
+
+@pytest.mark.asyncio
+async def test_health_normalizes_wildcard_demo_target_host() -> None:
+    app = create_app(
+        Settings(
+            manage_demo_target=False,
+            demo_target_host="0.0.0.0",
+            demo_target_port=8081,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.get("/health")
+        # 503 expected because lifespan wasn't started (db=None), but payload must normalize URL
+        body = res.json()
+        assert body["demo_target_url"] == "http://127.0.0.1:8081"

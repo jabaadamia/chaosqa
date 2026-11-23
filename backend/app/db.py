@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any
 
@@ -9,6 +10,8 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from backend.app.config import Settings
+
+logger = logging.getLogger("chaosqa.db")
 
 APP_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -66,7 +69,11 @@ class DatabaseManager:
 
         self.pool = AsyncConnectionPool(
             conninfo=self.settings.database_url,
+            min_size=1,
             max_size=10,
+            max_idle=300.0,
+            reconnect_timeout=30.0,
+            check=AsyncConnectionPool.check_connection,
             open=False,
             kwargs={
                 "autocommit": True,
@@ -243,3 +250,20 @@ class DatabaseManager:
             )
             rows = await cur.fetchall()
             return [dict(r) for r in rows]
+
+    async def get_run_trace(self, thread_id: str) -> list[dict[str, Any]]:
+        """Hydrate persisted Explorer action_history from the LangGraph Postgres checkpointer."""
+        if self.checkpointer is None or not thread_id:
+            return []
+        try:
+            tup = await self.checkpointer.aget_tuple(
+                {"configurable": {"thread_id": thread_id}}
+            )
+        except Exception as exc:
+            logger.warning("Failed to hydrate checkpoint trace for %s: %s", thread_id, exc)
+            return []
+        if tup is None:
+            return []
+        channel_values = tup.checkpoint.get("channel_values") or {}
+        history = channel_values.get("action_history") or []
+        return [dict(item) for item in history if isinstance(item, dict)]

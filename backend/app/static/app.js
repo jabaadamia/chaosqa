@@ -218,13 +218,23 @@ function kv(label, value, mono = true) {
   return `<div class="grid grid-cols-[72px_1fr] gap-2"><dt class="text-ink-faint">${label}</dt><dd class="${mono ? "font-mono text-[11.5px]" : ""} text-ink-muted break-all">${escapeHtml(value)}</dd></div>`;
 }
 
-function appendTraceRow(evt) {
+function clearHydratedTrace() {
+  const hydrated = els.traceList.querySelectorAll('.trace-row[data-hydrated="true"]');
+  if (!hydrated.length) return;
+  hydrated.forEach((n) => n.remove());
+  state.traceCount = els.traceList.querySelectorAll(".trace-row").length;
+  els.traceCount.textContent = `${state.traceCount} event${state.traceCount === 1 ? "" : "s"}`;
+}
+
+function appendTraceRow(evt, { hydrated = false } = {}) {
+  if (!hydrated) clearHydratedTrace();
   const p = evt.payload || {};
   const isError = evt.type === "error";
   const consoleErrors = p.console_errors || [];
   const httpErrors = p.http_errors || [];
   const row = document.createElement("details");
   row.className = "trace-row";
+  if (hydrated) row.dataset.hydrated = "true";
   const stepNum = isError ? "ERR" : `#${String(p.step ?? 0).padStart(2, "0")}`;
   const node = isError ? "system" : p.node || "agent";
   const action = isError ? "error" : p.action || "—";
@@ -491,6 +501,34 @@ async function syncRunFromRest(runId) {
     if (pending) state.interrupt = { finding_id: pending.id, title: pending.title };
   }
   if (state.status !== "awaiting_approval") state.interrupt = null;
+  if (state.traceCount === 0) {
+    for (const rec of run.action_history || []) {
+      state.stagesReached.add("explorer");
+      appendTraceRow(
+        {
+          type: "step",
+          payload: {
+            node: "explorer",
+            step: rec.step,
+            action: rec.action,
+            target: rec.target,
+            value: rec.value,
+            url: rec.url_after,
+            error: rec.error,
+            console_errors: rec.console_errors || [],
+            http_errors: rec.http_errors || [],
+          },
+        },
+        { hydrated: true }
+      );
+    }
+    if (run.error) {
+      appendTraceRow(
+        { type: "error", payload: { message: run.error } },
+        { hydrated: true }
+      );
+    }
+  }
   renderTelemetry();
   renderFindings();
   return run;
@@ -552,8 +590,7 @@ async function stopCurrentRun() {
 async function loadRun(runId) {
   state.runId = runId;
   resetRunView({
-    traceEmptyText:
-      "Live step trace is kept in memory only while the server process holds the run. Findings and evidence below are loaded from Postgres.",
+    traceEmptyText: "No actions were recorded for this run.",
   });
   history.replaceState(null, "", `#run=${encodeURIComponent(runId)}`);
   try {

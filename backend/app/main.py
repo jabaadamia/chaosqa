@@ -299,11 +299,14 @@ def create_app(
             repo_initialized if cfg.manage_demo_target else True
         )
 
+        demo_public_host = (
+            "127.0.0.1" if cfg.demo_target_host in ("0.0.0.0", "::", "") else cfg.demo_target_host
+        )
         body: dict[str, Any] = {
             "status": "ok" if healthy else "degraded",
             "postgres": "ok" if postgres_ok else "error",
             "demo_target": "ok" if demo_target_ok else "error",
-            "demo_target_url": f"http://{cfg.demo_target_host}:{cfg.demo_target_port}",
+            "demo_target_url": f"http://{demo_public_host}:{cfg.demo_target_port}",
             "demo_target_repo_initialized": repo_initialized,
             "llm_provider": cfg.resolved_llm_provider(),
             "llm_model": cfg.resolved_llm_model(),
@@ -382,8 +385,10 @@ def create_app(
         if run is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
         findings = await db.list_findings(run_id)
+        action_history = await db.get_run_trace(run["thread_id"])
         result = _serialize_row(run)
         result["findings"] = [_serialize_row(f) for f in findings]
+        result["action_history"] = action_history
         return result
 
     @application.post("/api/runs/{run_id}/stop")

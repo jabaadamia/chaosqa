@@ -366,6 +366,8 @@ async def test_blackbox_api_postgres_checkpoints_sse_and_stop(
             assert len(detail["findings"]) == 1
             assert detail["findings"][0]["status"] == "repro_verified"
             assert detail["total_cost_usd"] > 0
+            assert len(detail["action_history"]) >= 2
+            assert detail["action_history"][0]["action"] == "fill"
 
             # Verify GET /api/runs lists the run
             listed = (await client.get("/api/runs")).json()["runs"]
