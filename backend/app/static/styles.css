@@ -100,8 +100,12 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 /* ── Pipeline ── */
 .pipeline { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--panel); }
 .pipeline li {
-  position: relative; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px;
-  font-size: 12px; color: var(--faint); border-right: 1px solid var(--line); white-space: nowrap; overflow: hidden;
+  position: relative; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px;
+  font-size: 12px; color: var(--faint); border-right: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+@media (max-width: 640px) {
+  .pipeline { display: flex; overflow-x: auto; }
+  .pipeline li { flex: 0 0 auto; padding: 0 10px; font-size: 11px; }
 }
 .pipeline li:last-child { border-right: 0; }
 .pipeline li::before { content: ""; width: 6px; height: 6px; border-radius: 999px; border: 1px solid #484f58; flex-shrink: 0; }
@@ -164,7 +168,7 @@ details.collapsible[open] > summary .chev { transform: rotate(90deg); }
 
 /* ── HITL gate ── */
 .gate {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px;
   border: 1px solid var(--amber-bd); border-left: 3px solid var(--amber); border-radius: 7px; background: var(--amber-bg);
 }
 
