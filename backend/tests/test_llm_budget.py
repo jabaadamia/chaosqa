@@ -166,7 +166,16 @@ async def test_openrouter_client_requires_api_key() -> None:
         await client.chat_completion([{"role": "user", "content": "hello"}])
 
 
-async def test_gemini_provider_routing_and_estimated_cost() -> None:
+async def test_gemini_provider_routing_and_estimated_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in (
+        "GEMINI_MODEL",
+        "GEMINI_BASE_URL",
+        "LLM_INPUT_COST_PER_MILLION",
+        "LLM_OUTPUT_COST_PER_MILLION",
+    ):
+        monkeypatch.delenv(key, raising=False)
     captured: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -208,3 +217,53 @@ async def test_gemini_provider_routing_and_estimated_cost() -> None:
     assert captured[0]["auth"] == "Bearer test-gemini-key"
     assert captured[0]["body"]["model"] == "gemini-3.8-flash"
     assert "usage" not in captured[0]["body"]
+
+
+async def test_openrouter_retries_without_response_format_on_empty_content() -> None:
+    captured_bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_bodies.append(body)
+        if len(captured_bodies) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "model": "nvidia/nemotron-3.5-lightning:free",
+                    "choices": [
+                        {
+                            "finish_reason": "length",
+                            "message": {"content": "", "reasoning": "thinking..."},
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 500, "completion_tokens": 200, "cost": 0.0},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": "nvidia/nemotron-3.5-lightning:free",
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"action":"done"}'}}],
+                "usage": {"prompt_tokens": 500, "completion_tokens": 50, "cost": 0.0},
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        llm_provider="openrouter",
+        gemini_api_key="",
+        openrouter_api_key="test-key",
+        openrouter_model="nvidia/nemotron-3.5-lightning:free",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = OpenRouterClient(settings, http_client=http_client)
+        resp = await client.chat_completion(
+            [{"role": "user", "content": "step"}],
+            response_format={"type": "json_object"},
+        )
+
+    assert len(captured_bodies) == 2
+    assert captured_bodies[0]["response_format"] == {"type": "json_object"}
+    assert captured_bodies[0]["reasoning"] == {"effort": "low"}
+    assert "response_format" not in captured_bodies[1]
+    assert resp.content == '{"action":"done"}'

@@ -167,7 +167,7 @@ def make_fixer_node(ctx: RunContext):
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.0,
-                max_tokens=2048,
+                max_tokens=8192,
                 response_format={"type": "json_object"},
             )
         except BudgetExceededError as exc:

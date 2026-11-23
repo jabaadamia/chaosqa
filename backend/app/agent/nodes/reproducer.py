@@ -99,7 +99,7 @@ def make_reproducer_node(ctx: RunContext):
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.0,
-                max_tokens=2048,
+                max_tokens=8192,
             )
         except BudgetExceededError as exc:
             await ctx.events.emit(ctx.run_id, "error", {"message": str(exc)})

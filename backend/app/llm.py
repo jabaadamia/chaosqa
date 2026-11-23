@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import logging
 from typing import Any, Literal
 
 import httpx
@@ -12,6 +13,8 @@ from backend.app.config import (
     MAX_RUN_COST_USD,
     Settings,
 )
+
+logger = logging.getLogger("chaosqa.llm")
 
 
 class BudgetExceededError(RuntimeError):
@@ -140,6 +143,7 @@ class OpenRouterClient:
                 "messages": messages,
                 "temperature": temperature,
                 "usage": {"include": True},
+                "reasoning": {"effort": "low"},
             }
 
         if max_tokens is not None:
@@ -207,8 +211,28 @@ class OpenRouterClient:
         choices = data.get("choices") or []
         content = ""
         if choices:
-            message = choices[0].get("message") or {}
+            choice = choices[0] or {}
+            message = choice.get("message") or {}
             content = message.get("content") or ""
+            if not content.strip():
+                finish_reason = choice.get("finish_reason")
+                reasoning = message.get("reasoning") or message.get("reasoning_content") or ""
+                logger.warning(
+                    "LLM returned empty content (model=%s, finish_reason=%s, completion_tokens=%d, reasoning_chars=%d)",
+                    data.get("model", target_model),
+                    finish_reason,
+                    completion_tokens,
+                    len(str(reasoning)),
+                )
+                if response_format is not None:
+                    logger.info("Retrying LLM call without response_format constraint")
+                    return await self.chat_completion(
+                        messages,
+                        model=model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        response_format=None,
+                    )
 
         return LLMResponse(
             content=content,
