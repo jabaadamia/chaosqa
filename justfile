@@ -30,6 +30,11 @@ clean:
 logs:
     docker compose logs -f
 
+# Open an interactive psql shell in the local Docker Postgres container
+db:
+    docker compose up -d --wait postgres
+    docker compose exec postgres psql -U "${POSTGRES_USER:-chaosqa}" -d "${POSTGRES_DB:-chaosqa}"
+
 # Run demo_target baseline tests and backend Tier 1/2 tests ($0, no live LLM calls)
 test:
     uv run pytest demo_target/tests
@@ -37,7 +42,7 @@ test:
 
 # Run opt-in Tier 3 live LLM benchmark evals (EVAL-01..05)
 eval filter="":
-    uv run pytest backend/tests/eval_benchmark.py -m live_eval -v -s {{ if filter != "" { "-k " + filter } else { "" } }}
+    uv run pytest backend/tests/eval_benchmark.py -m live_eval -v -s {{ if filter != "" { "-k '" + filter + "'" } else { "" } }}
 
 # Reset the live bundled demo_target SQLite database
 reset-target url="http://127.0.0.1:8081":
