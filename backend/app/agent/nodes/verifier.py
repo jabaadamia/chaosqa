@@ -89,7 +89,7 @@ def make_verifier_node(ctx: RunContext):
                 repro_outcome = await run_repro_script(
                     repro_script,
                     target_url,
-                    timeout_seconds=30.0,
+                    timeout_seconds=45.0,
                     reset_if_demo_target=False,
                 )
                 repro_green = repro_outcome.classification == "passed_no_bug"

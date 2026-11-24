@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any
 
@@ -18,7 +19,7 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
 3. Read the target URL from the environment:
    `BASE_URL = os.environ.get("TARGET_URL", "<default_target_url>")`
    Navigate to `BASE_URL` (never hardcode a different URL).
-4. Write a single `def test_repro_bug():` function that launches headless Chromium (`p.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])`), opens a fresh `browser.new_context()` and `page`, and ALWAYS closes `browser.close()` in a `finally` block.
+4. Write a single `def test_repro_bug():` function that launches headless Chromium (`p.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])`), opens a fresh `browser.new_context()` and `page`, calls `page.set_default_timeout(8000)`, and ALWAYS closes `browser.close()` in a `finally` block.
 5. Attach listeners BEFORE navigating or interacting:
    - `page_errors = []`
    - `page.on("pageerror", lambda err: page_errors.append(f"{err.name}: {err.message}"))`
@@ -27,11 +28,14 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
 6. Distill ONLY the minimal sequence of steps needed to reproduce the reported bug (omit unrelated earlier exploration steps and unrelated intermediate assertions) using resilient Playwright locators (`get_by_role`, `get_by_label`, `get_by_placeholder`) taken directly from the ARIA snapshot and action history.
    - CRITICAL Playwright Python API rules:
      * `name=` in `get_by_role()`, `get_by_label()`, or `get_by_placeholder()` accepts ONLY a plain `str` or `re.compile(...)` (never pass a `lambda` or Python function as `name=`).
-     * `playwright.sync_api.Page` has NO `wait_for_response()` or `wait_for_request()` method — ALWAYS use the context manager `with page.expect_response(...) as resp_info:` (or `page.wait_for_timeout(500)`).
+     * `playwright.sync_api.Page` has NO `wait_for_response()` or `wait_for_request()` method — ALWAYS put the triggering `.click()`/`.fill()` INSIDE `with page.expect_response(...) as resp_info:` (NEVER put `pass` inside the `with` block!), OR simply call `page.wait_for_timeout(600)` after the action.
      * NEVER use ARIA role names (`term`, `definition`, `spinbutton`, `textbox`, `region`, `complementary`) as raw CSS or XPath tag names inside `page.locator(...)` / `locator("xpath=...")` — use `page.get_by_role(...)`, `page.get_by_label(...)`, or `page.get_by_text(...)` instead.
+   - CRITICAL RED -> GREEN rule for INVALID / ADVERSARIAL inputs (negative/zero/out-of-stock quantities, invalid promo codes, empty/malformed forms):
+     * A proper fix rejects invalid inputs with HTTP `400`/`422` OR prevents the request client-side!
+     * Therefore, NEVER assert `resp.ok` or `resp.status == 200` on an invalid/adversarial input request, and NEVER require `with page.expect_response(...)` for the invalid input action itself. Perform the invalid action (e.g., `.fill("-1")` + `.blur()`, or `.click()`), wait `page.wait_for_timeout(600)`, and assert ONLY the healthy end-state invariant (e.g., `assert not server_errors`, valid input value, non-negative/bounded total).
    - Note: `<input type="number">` has ARIA role `"spinbutton"` (or locate via `get_by_label(...)`).
    - For **page-load / async hydration bugs** (HTTP 5xx or JS `pageerror` triggered on initial `navigate`), NEVER assert immediately after `page.goto(BASE_URL)` without waiting for background hydration/fetch calls: use `page.goto(BASE_URL, wait_until="domcontentloaded")` followed by `try: page.wait_for_load_state("networkidle", timeout=5000)` (catching `Exception`) AND `page.wait_for_timeout(1500)` (or wrap `goto` in `with page.expect_response(...)` matching the failing URL observed in the trace) BEFORE asserting `server_errors` / `page_errors`.
-   - After triggering an async UI action (click/submit/change), ALWAYS wait explicitly for the resulting update before asserting — e.g., `with page.expect_response(...)` matching an actual URL/path observed in the trace, or `page.wait_for_timeout(500)` followed by reading the updated DOM. Do NOT hardcode `/api/` unless `/api/` actually appeared in the trace, and NEVER rely solely on `page.wait_for_load_state("networkidle")` after a click.
+   - After triggering a normal setup UI action (like adding an item to cart), wait explicitly for the resulting update (e.g., `with page.expect_response(...)` wrapping the `.click()`, or `page.wait_for_timeout(500)`) before continuing. Do NOT hardcode `/api/` unless `/api/` actually appeared in the trace, and NEVER rely solely on `page.wait_for_load_state("networkidle")` after a click.
    - If you fill a number/text input whose update triggers on `change`, call `.blur()` after `.fill(...)` and wait for the async update.
    - For rapid double-submit / duplicate-submission race bugs, trigger two rapid submissions (e.g., `locator.dblclick()` or two rapid clicks), wait for responses to settle, and assert that only a single submission/record was created.
 7. Assert the EXPECTED HEALTHY BEHAVIOR so that:
@@ -66,6 +70,38 @@ def _build_reproducer_prompt(
         )
     sections.append("Write the standalone pytest + playwright.sync_api reproduction script now.")
     return "\n\n".join(sections)
+
+
+_XPATH_ARIA_ROLE_RE = re.compile(
+    r"xpath=[^\n\"']*?(?:::|/)(?:definition|term|spinbutton|textbox|searchbox|combobox|region|complementary|banner|navigation)\b",
+    re.IGNORECASE,
+)
+_EMPTY_EXPECT_RESPONSE_RE = re.compile(
+    r"with\s+[^\n]*expect_response\([^\n]*\)(?:\s+as\s+\w+)?\s*:\s*\n\s*(?:#[^\n]*\n\s*)*pass\b"
+)
+
+
+def _validate_repro_script(script_code: str) -> str | None:
+    """Fast static pre-check catching broken Playwright patterns before executing pytest."""
+    if "TARGET_URL" not in script_code:
+        return (
+            "Generated script did not read TARGET_URL from os.environ. "
+            "Define BASE_URL = os.environ.get('TARGET_URL', ...) and navigate to BASE_URL."
+        )
+    if _XPATH_ARIA_ROLE_RE.search(script_code):
+        return (
+            "Generated script used an ARIA role name (such as 'definition', 'term', or 'spinbutton') "
+            "as a raw XPath tag name. HTML uses real tags (dd/dt/input), not ARIA role names. "
+            "Use page.get_by_role(...), page.get_by_label(...), or page.get_by_text(...) instead."
+        )
+    if _EMPTY_EXPECT_RESPONSE_RE.search(script_code):
+        return (
+            "Generated script placed `pass` inside `with page.expect_response(...)` instead of wrapping "
+            "the triggering `.click()`/`.fill()`/`.blur()` call inside the `with` block. "
+            "For invalid/adversarial inputs, omit `expect_response` entirely and call `page.wait_for_timeout(600)` "
+            "after the action so client-side or HTTP 400/422 fixes pass cleanly."
+        )
+    return None
 
 
 def _upsert_state_finding(findings: list[Finding], updated: Finding) -> list[Finding]:
@@ -138,11 +174,12 @@ def make_reproducer_node(ctx: RunContext):
         if suspected_bug.get("observed_diff"):
             evidence["observed_diff"] = suspected_bug["observed_diff"]
 
-        # Enforce TARGET_URL contract so Milestone 3 Verifier can re-run the exact same script
-        if "TARGET_URL" not in script_code:
+        # Static pre-check (TARGET_URL contract + common broken Playwright patterns)
+        static_err = _validate_repro_script(script_code)
+        if static_err is not None:
             feedback = (
-                "Generated script did not read TARGET_URL from os.environ. "
-                "Define BASE_URL = os.environ.get('TARGET_URL', ...) and navigate to BASE_URL."
+                f"Previous Script (Attempt {attempt}):\n```python\n{script_code[:2500]}\n```\n\n"
+                f"Static Validation Error:\n{static_err}"
             )
             if attempt < ctx.settings.max_repro_attempts:
                 return {
@@ -159,7 +196,7 @@ def make_reproducer_node(ctx: RunContext):
                 summary=str(suspected_bug.get("summary", "")),
                 evidence=evidence,
                 repro_script=script_code,
-                repro_output=feedback,
+                repro_output=static_err,
                 status="discarded",
                 patch_diff=None,
                 verify_output=None,
@@ -195,7 +232,7 @@ def make_reproducer_node(ctx: RunContext):
         outcome = await run_repro_script(
             script_code,
             state["target_url"],
-            timeout_seconds=30.0,
+            timeout_seconds=45.0,
             reset_if_demo_target=True,
             demo_target_port=ctx.settings.demo_target_port,
         )

@@ -8,6 +8,7 @@ from backend.app.agent.nodes.explorer import (
     _finding_signatures,
     _should_auto_flag_load_bug,
 )
+from backend.app.agent.nodes.reproducer import _validate_repro_script
 from backend.app.agent.state import ActionRecord, initial_agent_state
 from backend.app.browser.driver import (
     BrowserDriver,
@@ -397,3 +398,36 @@ def test_baseline_error_filtering_and_last_step_verification_prompt() -> None:
     assert "Last Step Verification (Expectation vs. Actual" in prompt
     assert "Your Expected Outcome: Page switches cleanly to English at /eng" in prompt
     assert "/geo -> https://www.kiu.edu.ge/eng//geo" in prompt
+
+
+def test_validate_repro_script_catches_broken_xpath_and_empty_expect_response() -> None:
+    # Missing TARGET_URL
+    err1 = _validate_repro_script("def test_repro():\n    pass\n")
+    assert err1 is not None and "TARGET_URL" in err1
+
+    # ARIA role name used as raw XPath tag
+    bad_xpath = (
+        'BASE_URL = os.environ.get("TARGET_URL", "http://127.0.0.1:8081")\n'
+        'total_def = total_term.locator("xpath=following-sibling::definition[1]")\n'
+    )
+    err2 = _validate_repro_script(bad_xpath)
+    assert err2 is not None and "ARIA role name" in err2
+
+    # Empty `with page.expect_response(...): pass`
+    bad_expect = (
+        'BASE_URL = os.environ.get("TARGET_URL", "http://127.0.0.1:8081")\n'
+        'btn.click()\n'
+        'with page.expect_response(re.compile(r"/api/cart/items/5")) as resp_info:\n'
+        '    pass\n'
+    )
+    err3 = _validate_repro_script(bad_expect)
+    assert err3 is not None and "expect_response" in err3
+
+    # Clean valid script passes
+    good_script = (
+        'BASE_URL = os.environ.get("TARGET_URL", "http://127.0.0.1:8081")\n'
+        'with page.expect_response(re.compile(r"/api/cart/items")) as resp_info:\n'
+        '    btn.click()\n'
+        'assert int(spin.input_value()) <= 4\n'
+    )
+    assert _validate_repro_script(good_script) is None
