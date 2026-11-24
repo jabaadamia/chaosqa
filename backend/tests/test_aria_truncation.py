@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from backend.app.browser.driver import ARIA_MAX_CHARS, truncate_aria_snapshot
+from backend.app.browser.driver import (
+    ARIA_MAX_CHARS,
+    compose_smart_aria_snapshot,
+    truncate_aria_snapshot,
+)
 
 
 def test_short_aria_snapshot_passes_through_cleaned() -> None:
@@ -42,3 +46,47 @@ def test_aria_snapshot_handles_tiny_and_zero_limits() -> None:
     assert truncate_aria_snapshot("- button \"OK\"", max_chars=0) == ""
     tiny = truncate_aria_snapshot("- button \"Checkout Now\"", max_chars=10)
     assert len(tiny) == 10
+
+
+def test_compose_smart_aria_snapshot_prioritizes_dialog_viewport_and_main() -> None:
+    mega_nav = "\n".join(f'- link "Category Navigation Item {i}"' for i in range(250))
+    main_products = "\n".join(
+        f'- article "Organic Apple Pack {i}"\n  - button "Add Pack {i}"' for i in range(40)
+    )
+    dialog = '- dialog:\n  - button "Close Promo Banner"'
+    viewport = '- button "Close Promo Banner"\n- button "Add Pack 0"\n- searchbox "Search products"'
+
+    composed = compose_smart_aria_snapshot(
+        body_snapshot=mega_nav + "\n" + main_products,
+        main_snapshot=main_products,
+        dialog_snapshot=dialog,
+        viewport_summary=viewport,
+        scroll_y=0,
+        scroll_height=2400,
+        viewport_height=800,
+        max_chars=ARIA_MAX_CHARS,
+    )
+    assert len(composed) <= ARIA_MAX_CHARS
+    assert "Close Promo Banner" in composed
+    assert "Search products" in composed
+    assert "Add Pack 0" in composed
+    # Dialog should appear before top-of-body mega-nav
+    assert composed.index("Close Promo Banner") < composed.index("Category Navigation Item 0")
+
+
+def test_compose_smart_aria_snapshot_scroll_reveals_lower_main_content() -> None:
+    mega_nav = "\n".join(f'- link "Nav Item {i}"' for i in range(200))
+    main_products = "\n".join(f'- button "Product Button {i:03d}"' for i in range(180))
+
+    scrolled = compose_smart_aria_snapshot(
+        body_snapshot=mega_nav + "\n" + main_products,
+        main_snapshot=main_products,
+        viewport_summary='- button "Product Button 150"',
+        scroll_y=1400,
+        scroll_height=2400,
+        viewport_height=800,
+        max_chars=ARIA_MAX_CHARS,
+    )
+    assert len(scrolled) <= ARIA_MAX_CHARS
+    assert "scrolled past earlier content" in scrolled
+    assert "Product Button 150" in scrolled

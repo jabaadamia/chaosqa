@@ -253,61 +253,73 @@ async def test_whitebox_hitl_approve_end_to_end_with_postgres(
     )
 
     async with app.router.lifespan_context(app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            create_res = await client.post(
-                "/api/runs",
-                json={
-                    "target_url": base_url,
-                    "repo_path": str(repo_dir),
-                    "goal": "Test promo codes at checkout",
-                    "mode": "whitebox",
-                },
-            )
-            assert create_res.status_code == 201
-            run_id = create_res.json()["run_id"]
+        run_id: str | None = None
+        thread_id: str | None = None
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                create_res = await client.post(
+                    "/api/runs",
+                    json={
+                        "target_url": base_url,
+                        "repo_path": str(repo_dir),
+                        "goal": "Test promo codes at checkout",
+                        "mode": "whitebox",
+                    },
+                )
+                assert create_res.status_code == 201
+                run_id = create_res.json()["run_id"]
+                thread_id = create_res.json()["thread_id"]
 
-            # Wait until run pauses at human_gate interrupt()
-            detail: dict[str, Any] = {}
-            for _ in range(160):
-                detail = (await client.get(f"/api/runs/{run_id}")).json()
-                if detail["status"] != "running":
-                    break
-                await asyncio.sleep(0.25)
+                # Wait until run pauses at human_gate interrupt()
+                detail: dict[str, Any] = {}
+                for _ in range(160):
+                    detail = (await client.get(f"/api/runs/{run_id}")).json()
+                    if detail["status"] != "running":
+                        break
+                    await asyncio.sleep(0.25)
 
-            assert detail["status"] == "awaiting_approval", detail
-            assert len(detail["findings"]) == 1
-            finding = detail["findings"][0]
-            finding_id = finding["id"]
-            assert finding["status"] == "fix_verified"
-            assert "Invalid or unknown promo code" in (finding["patch_diff"] or "")
-            assert "GREEN" in (finding["verify_output"] or "")
+                assert detail["status"] == "awaiting_approval", detail
+                assert len(detail["findings"]) == 1
+                finding = detail["findings"][0]
+                finding_id = finding["id"]
+                assert finding["status"] == "fix_verified"
+                assert "Invalid or unknown promo code" in (finding["patch_diff"] or "")
+                assert "GREEN" in (finding["verify_output"] or "")
 
-            wt_path = Path(f"/tmp/chaosqa_wt_{run_id}")
-            assert wt_path.exists(), "Worktree should remain until human decision"
+                wt_path = Path(f"/tmp/chaosqa_wt_{run_id}")
+                assert wt_path.exists(), "Worktree should remain until human decision"
 
-            # Resume via POST /api/runs/{id}/decision with approve
-            decision_res = await client.post(
-                f"/api/runs/{run_id}/decision",
-                json={"finding_id": finding_id, "decision": "approve"},
-            )
-            assert decision_res.status_code == 200, decision_res.text
-            body = decision_res.json()
-            assert body["finding_status"] == "approved"
-            assert body["run_status"] == "completed"
+                # Resume via POST /api/runs/{id}/decision with approve
+                decision_res = await client.post(
+                    f"/api/runs/{run_id}/decision",
+                    json={"finding_id": finding_id, "decision": "approve"},
+                )
+                assert decision_res.status_code == 200, decision_res.text
+                body = decision_res.json()
+                assert body["finding_status"] == "approved"
+                assert body["run_status"] == "completed"
 
-            # Verify DB persistence & worktree cleanup
-            final_detail = (await client.get(f"/api/runs/{run_id}")).json()
-            assert final_detail["status"] == "completed"
-            assert final_detail["findings"][0]["status"] == "approved"
-            assert final_detail["findings"][0]["patch_diff"]
-            assert not wt_path.exists(), "Worktree must be cleaned up after approval"
+                # Verify DB persistence & worktree cleanup
+                final_detail = (await client.get(f"/api/runs/{run_id}")).json()
+                assert final_detail["status"] == "completed"
+                assert final_detail["findings"][0]["status"] == "approved"
+                assert final_detail["findings"][0]["patch_diff"]
+                assert not wt_path.exists(), "Worktree must be cleaned up after approval"
 
-            # Verify SSE buffer recorded interrupt -> finding(approved) -> done
-            sse_events = [ev async for ev in app.state.events.subscribe(run_id)]
-            sse_types = [ev["type"] for ev in sse_events]
-            assert "interrupt" in sse_types
-            assert sse_types[-1] == "done"
+                # Verify SSE buffer recorded interrupt -> finding(approved) -> done
+                sse_events = [ev async for ev in app.state.events.subscribe(run_id)]
+                sse_types = [ev["type"] for ev in sse_events]
+                assert "interrupt" in sse_types
+                assert sse_types[-1] == "done"
+        finally:
+            if run_id and app.state.db.pool is not None:
+                async with app.state.db.pool.connection() as conn:
+                    await conn.execute("DELETE FROM runs WHERE id = %s", (run_id,))
+                    if thread_id:
+                        await conn.execute("DELETE FROM checkpoints WHERE thread_id = %s", (thread_id,))
+                        await conn.execute("DELETE FROM checkpoint_blobs WHERE thread_id = %s", (thread_id,))
+                        await conn.execute("DELETE FROM checkpoint_writes WHERE thread_id = %s", (thread_id,))
 
 
 async def test_whitebox_hitl_reject_cleans_up_worktree(
@@ -338,37 +350,49 @@ async def test_whitebox_hitl_reject_cleans_up_worktree(
     )
 
     async with app.router.lifespan_context(app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            create_res = await client.post(
-                "/api/runs",
-                json={
-                    "target_url": base_url,
-                    "repo_path": str(repo_dir),
-                    "goal": "Test promo codes at checkout",
-                    "mode": "whitebox",
-                },
-            )
-            assert create_res.status_code == 201
-            run_id = create_res.json()["run_id"]
+        run_id: str | None = None
+        thread_id: str | None = None
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                create_res = await client.post(
+                    "/api/runs",
+                    json={
+                        "target_url": base_url,
+                        "repo_path": str(repo_dir),
+                        "goal": "Test promo codes at checkout",
+                        "mode": "whitebox",
+                    },
+                )
+                assert create_res.status_code == 201
+                run_id = create_res.json()["run_id"]
+                thread_id = create_res.json()["thread_id"]
 
-            detail: dict[str, Any] = {}
-            for _ in range(160):
-                detail = (await client.get(f"/api/runs/{run_id}")).json()
-                if detail["status"] != "running":
-                    break
-                await asyncio.sleep(0.25)
+                detail: dict[str, Any] = {}
+                for _ in range(160):
+                    detail = (await client.get(f"/api/runs/{run_id}")).json()
+                    if detail["status"] != "running":
+                        break
+                    await asyncio.sleep(0.25)
 
-            assert detail["status"] == "awaiting_approval", detail
-            finding_id = detail["findings"][0]["id"]
-            wt_path = Path(f"/tmp/chaosqa_wt_{run_id}")
-            assert wt_path.exists()
+                assert detail["status"] == "awaiting_approval", detail
+                finding_id = detail["findings"][0]["id"]
+                wt_path = Path(f"/tmp/chaosqa_wt_{run_id}")
+                assert wt_path.exists()
 
-            decision_res = await client.post(
-                f"/api/runs/{run_id}/decision",
-                json={"finding_id": finding_id, "decision": "reject"},
-            )
-            assert decision_res.status_code == 200
-            assert decision_res.json()["finding_status"] == "rejected"
-            assert decision_res.json()["run_status"] == "completed"
-            assert not wt_path.exists()
+                decision_res = await client.post(
+                    f"/api/runs/{run_id}/decision",
+                    json={"finding_id": finding_id, "decision": "reject"},
+                )
+                assert decision_res.status_code == 200
+                assert decision_res.json()["finding_status"] == "rejected"
+                assert decision_res.json()["run_status"] == "completed"
+                assert not wt_path.exists()
+        finally:
+            if run_id and app.state.db.pool is not None:
+                async with app.state.db.pool.connection() as conn:
+                    await conn.execute("DELETE FROM runs WHERE id = %s", (run_id,))
+                    if thread_id:
+                        await conn.execute("DELETE FROM checkpoints WHERE thread_id = %s", (thread_id,))
+                        await conn.execute("DELETE FROM checkpoint_blobs WHERE thread_id = %s", (thread_id,))
+                        await conn.execute("DELETE FROM checkpoint_writes WHERE thread_id = %s", (thread_id,))

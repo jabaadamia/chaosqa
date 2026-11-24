@@ -18,8 +18,8 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
 3. Read the target URL from the environment:
    `BASE_URL = os.environ.get("TARGET_URL", "<default_target_url>")`
    Navigate to `BASE_URL` (never hardcode a different URL).
-4. Write a single `def test_repro_bug():` function that launches headless Chromium (`p.chromium.launch(headless=True)`), opens a fresh `browser.new_context()` and `page`, and ALWAYS closes `browser.close()` in a `finally` block.
-5. Attach listeners BEFORE interacting:
+4. Write a single `def test_repro_bug():` function that launches headless Chromium (`p.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])`), opens a fresh `browser.new_context()` and `page`, and ALWAYS closes `browser.close()` in a `finally` block.
+5. Attach listeners BEFORE navigating or interacting:
    - `page_errors = []`
    - `page.on("pageerror", lambda err: page_errors.append(f"{err.name}: {err.message}"))`
    - `server_errors = []`
@@ -30,6 +30,7 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
      * `playwright.sync_api.Page` has NO `wait_for_response()` or `wait_for_request()` method — ALWAYS use the context manager `with page.expect_response(...) as resp_info:` (or `page.wait_for_timeout(500)`).
      * NEVER use ARIA role names (`term`, `definition`, `spinbutton`, `textbox`, `region`, `complementary`) as raw CSS or XPath tag names inside `page.locator(...)` / `locator("xpath=...")` — use `page.get_by_role(...)`, `page.get_by_label(...)`, or `page.get_by_text(...)` instead.
    - Note: `<input type="number">` has ARIA role `"spinbutton"` (or locate via `get_by_label(...)`).
+   - For **page-load / async hydration bugs** (HTTP 5xx or JS `pageerror` triggered on initial `navigate`), NEVER assert immediately after `page.goto(BASE_URL)` without waiting for background hydration/fetch calls: use `page.goto(BASE_URL, wait_until="domcontentloaded")` followed by `try: page.wait_for_load_state("networkidle", timeout=5000)` (catching `Exception`) AND `page.wait_for_timeout(1500)` (or wrap `goto` in `with page.expect_response(...)` matching the failing URL observed in the trace) BEFORE asserting `server_errors` / `page_errors`.
    - After triggering an async UI action (click/submit/change), ALWAYS wait explicitly for the resulting update before asserting — e.g., `with page.expect_response(...)` matching an actual URL/path observed in the trace, or `page.wait_for_timeout(500)` followed by reading the updated DOM. Do NOT hardcode `/api/` unless `/api/` actually appeared in the trace, and NEVER rely solely on `page.wait_for_load_state("networkidle")` after a click.
    - If you fill a number/text input whose update triggers on `change`, call `.blur()` after `.fill(...)` and wait for the async update.
    - For rapid double-submit / duplicate-submission race bugs, trigger two rapid submissions (e.g., `locator.dblclick()` or two rapid clicks), wait for responses to settle, and assert that only a single submission/record was created.
@@ -234,7 +235,7 @@ def make_reproducer_node(ctx: RunContext):
             }
 
         if (
-            outcome.classification in ("script_error", "timeout")
+            outcome.classification in ("script_error", "timeout", "passed_no_bug")
             and attempt < ctx.settings.max_repro_attempts
         ):
             investigating = Finding(
@@ -255,10 +256,19 @@ def make_reproducer_node(ctx: RunContext):
                 await ctx.db.upsert_finding(ctx.run_id, dict(investigating))
                 await ctx.db.update_run(ctx.run_id, **totals)
             await ctx.events.emit(ctx.run_id, "finding", dict(investigating))
-            retry_feedback = (
-                f"Previous Script (Attempt {attempt}):\n```python\n{script_code[:2500]}\n```\n\n"
-                f"Execution Error:\n{outcome.combined_output[-1800:]}"
-            )
+            if outcome.classification == "passed_no_bug":
+                retry_feedback = (
+                    f"Previous Script (Attempt {attempt}) PASSED (GREEN) without reproducing the observed bug:\n"
+                    f"```python\n{script_code[:2500]}\n```\n\n"
+                    "Ensure you wait for async hydration / background network requests "
+                    "(e.g., page.wait_for_load_state('networkidle', timeout=5000) + page.wait_for_timeout(1500) "
+                    "or with page.expect_response(...)) and reproduce the exact failing step/assertion from the trace."
+                )
+            else:
+                retry_feedback = (
+                    f"Previous Script (Attempt {attempt}):\n```python\n{script_code[:2500]}\n```\n\n"
+                    f"Execution Error:\n{outcome.combined_output[-1800:]}"
+                )
             return {
                 "findings": findings,
                 "active_finding_id": finding_id,

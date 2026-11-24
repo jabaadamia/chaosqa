@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import urlparse
 
 from playwright.async_api import (
     Browser,
@@ -23,6 +24,10 @@ from playwright.async_api import (
 ARIA_MAX_CHARS = 4000
 _TRUNCATION_SUFFIX = "\n... [aria_snapshot truncated]"
 _DATA_URI_RE = re.compile(r"data:[a-zA-Z0-9+/.-]+;base64,[A-Za-z0-9+/=]{40,}")
+_URL_RE = re.compile(r"https?://[^\s)'\"<>]+")
+_COMMON_SECOND_LEVEL_TLDS: frozenset[str] = frozenset(
+    {"co", "com", "edu", "gov", "org", "net", "ac", "mil"}
+)
 
 _VALID_ARIA_ROLES: frozenset[str] = frozenset(
     {
@@ -107,19 +112,23 @@ _ROLE_FALLBACKS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _clean_aria_text(snapshot: str) -> str:
+    """Strip noise (blank lines, data URIs, trailing whitespace) without truncating."""
+    cleaned_lines: list[str] = []
+    for raw_line in (snapshot or "").splitlines():
+        line = _DATA_URI_RE.sub("data:<omitted>", raw_line.rstrip())
+        if not line.strip():
+            continue
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines)
+
+
 def truncate_aria_snapshot(snapshot: str, max_chars: int = ARIA_MAX_CHARS) -> str:
     """Strip noise (blank lines, data URIs, trailing whitespace) and cap snapshot length."""
     if max_chars <= 0:
         return ""
 
-    cleaned_lines: list[str] = []
-    for raw_line in snapshot.splitlines():
-        line = _DATA_URI_RE.sub("data:<omitted>", raw_line.rstrip())
-        if not line.strip():
-            continue
-        cleaned_lines.append(line)
-
-    cleaned = "\n".join(cleaned_lines)
+    cleaned = _clean_aria_text(snapshot)
     if len(cleaned) <= max_chars:
         return cleaned
 
@@ -132,6 +141,191 @@ def truncate_aria_snapshot(snapshot: str, max_chars: int = ARIA_MAX_CHARS) -> st
     if last_newline > budget // 2:
         candidate = candidate[:last_newline]
     return f"{candidate}{_TRUNCATION_SUFFIX}"
+
+
+def _slice_lines_by_scroll(text: str, max_chars: int, scroll_ratio: float) -> str:
+    """Slice a long ARIA block around scroll_ratio so scrolling reveals lower sections."""
+    if len(text) <= max_chars:
+        return text
+    if scroll_ratio <= 0.05:
+        return truncate_aria_snapshot(text, max_chars=max_chars)
+    lines = text.splitlines()
+    if len(lines) <= 4:
+        return truncate_aria_snapshot(text, max_chars=max_chars)
+    start_idx = min(len(lines) - 1, int(len(lines) * min(0.85, scroll_ratio)))
+    window = "\n".join(lines[start_idx:])
+    prefix = "... [scrolled past earlier content]\n"
+    if max_chars <= len(prefix) + 20:
+        return truncate_aria_snapshot(window, max_chars=max_chars)
+    return prefix + truncate_aria_snapshot(window, max_chars=max_chars - len(prefix))
+
+
+def compose_smart_aria_snapshot(
+    *,
+    body_snapshot: str,
+    main_snapshot: str = "",
+    dialog_snapshot: str = "",
+    viewport_summary: str = "",
+    scroll_y: int = 0,
+    scroll_height: int = 0,
+    viewport_height: int = 0,
+    max_chars: int = ARIA_MAX_CHARS,
+) -> str:
+    """Prioritize active dialogs, viewport interactive elements, and <main> within max_chars."""
+    if max_chars <= 0:
+        return ""
+
+    body_cleaned = _clean_aria_text(body_snapshot)
+    dialog_cleaned = _clean_aria_text(dialog_snapshot)
+    main_cleaned = _clean_aria_text(main_snapshot)
+    viewport_cleaned = _clean_aria_text(viewport_summary)
+
+    # Fast path: short page with no scroll offset and no separate dialog — preserve exact ARIA tree
+    if len(body_cleaned) <= max_chars and scroll_y <= 0 and not dialog_cleaned:
+        return body_cleaned
+
+    parts: list[str] = []
+    remaining = max_chars
+    max_scroll = max(0, scroll_height - viewport_height)
+    scroll_ratio = (scroll_y / max_scroll) if max_scroll > 0 else 0.0
+
+    if max_scroll > 50:
+        pct = min(100, int(round(scroll_ratio * 100)))
+        scroll_header = (
+            f"# Scroll Position: y={scroll_y}px / {max_scroll}px ({pct}%) "
+            f"— use action=\"scroll\" value=\"down\"|\"up\" to see more"
+        )
+        if len(scroll_header) + 2 < remaining:
+            parts.append(scroll_header)
+            remaining -= len(scroll_header) + 2
+
+    if dialog_cleaned and remaining > 120:
+        header = "# Active Dialog / Overlay\n"
+        budget = min(int(max_chars * 0.28), remaining - len(header))
+        if budget > 40:
+            block = header + truncate_aria_snapshot(dialog_cleaned, max_chars=budget)
+            parts.append(block)
+            remaining -= len(block) + 2
+
+    if viewport_cleaned and remaining > 160:
+        header = "# Viewport Interactive Elements (currently visible on screen)\n"
+        budget = min(int(max_chars * 0.35), remaining - len(header))
+        if budget > 60:
+            block = header + truncate_aria_snapshot(viewport_cleaned, max_chars=budget)
+            parts.append(block)
+            remaining -= len(block) + 2
+
+    if main_cleaned and remaining > 200:
+        header = "# Main Content\n"
+        # Reserve ~22% of max_chars for top-of-page navigation/header when body has content
+        nav_reserve = min(int(max_chars * 0.22), len(body_cleaned) + 32) if body_cleaned else 0
+        budget = max(120, remaining - nav_reserve - len(header))
+        budget = min(budget, remaining - len(header))
+        if budget > 60:
+            sliced_main = _slice_lines_by_scroll(main_cleaned, budget, scroll_ratio)
+            block = header + sliced_main
+            parts.append(block)
+            remaining -= len(block) + 2
+
+    if body_cleaned and remaining > 100:
+        header = "# Page Navigation / Top\n"
+        budget = remaining - len(header)
+        if budget > 40:
+            block = header + truncate_aria_snapshot(body_cleaned, max_chars=budget)
+            parts.append(block)
+
+    if not parts:
+        return truncate_aria_snapshot(body_snapshot, max_chars=max_chars)
+
+    composed = "\n\n".join(parts)
+    if len(composed) > max_chars:
+        return truncate_aria_snapshot(composed, max_chars=max_chars)
+    return composed
+
+
+def _registrable_domain(host: str) -> str:
+    h = host.strip().lower().rstrip(".")
+    if h.startswith("www."):
+        h = h[4:]
+    if h in ("localhost", "127.0.0.1", "::1"):
+        return h
+    parts = [p for p in h.split(".") if p]
+    if len(parts) <= 2 or all(p.isdigit() for p in parts):
+        return ".".join(parts)
+    if len(parts[-1]) == 2 and parts[-2] in _COMMON_SECOND_LEVEL_TLDS:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def is_same_site_url(candidate_url: str, target_url: str) -> bool:
+    """Return True when candidate_url belongs to the same site/domain as target_url (or is inline/relative)."""
+    if not candidate_url or not target_url:
+        return True
+    cand = urlparse(candidate_url.strip())
+    if cand.scheme not in ("http", "https") or not cand.hostname:
+        return True
+    tgt = urlparse(target_url.strip())
+    if not tgt.hostname:
+        return True
+    c_host = cand.hostname.lower()
+    t_host = tgt.hostname.lower()
+    if c_host == t_host:
+        return True
+    if {c_host, t_host} <= {"localhost", "127.0.0.1"}:
+        return True
+    return _registrable_domain(c_host) == _registrable_domain(t_host)
+
+
+def extract_source_url_from_error(err_text: str) -> str | None:
+    """Extract the first HTTP(S) URL from a console/pageerror message or stack frame."""
+    match = _URL_RE.search(err_text or "")
+    if not match:
+        return None
+    return match.group(0).rstrip(".,;:)")
+
+
+def summarize_action_error(raw_error: str) -> str:
+    """Condense verbose Playwright error call logs into a concise, actionable 1-2 line summary."""
+    text = (raw_error or "").strip()
+    if not text:
+        return ""
+
+    if "intercepts pointer events" in text.lower():
+        blocker = "an overlay element"
+        for line in text.splitlines():
+            if "intercepts pointer events" in line.lower():
+                tag_match = re.search(r"<[^>]{1,120}>", line)
+                if tag_match:
+                    blocker = tag_match.group(0)
+                break
+        return (
+            f"Click blocked: {blocker} intercepts pointer events. "
+            "Dismiss the visible banner/modal/overlay first before retrying."
+        )
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    first_line = lines[0]
+    if "Call log:" in text:
+        reason = ""
+        for line in lines[1:]:
+            lower = line.lower()
+            if any(
+                key in lower
+                for key in (
+                    "strict mode violation",
+                    "not visible",
+                    "not enabled",
+                    "detached",
+                    "resolved to",
+                    "outside of the viewport",
+                )
+            ):
+                reason = line.lstrip("- ").strip()
+                break
+        combined = f"{first_line} ({reason})" if reason else first_line
+        return combined[:280]
+
+    return first_line[:280]
 
 
 _BOT_CHALLENGE_TITLES: tuple[str, ...] = (
@@ -276,7 +470,10 @@ class BrowserDriver:
         if self._page is not None:
             return
         self._playwright = await async_playwright().start()
-        self._browser = await self._playwright.chromium.launch(headless=self.headless)
+        self._browser = await self._playwright.chromium.launch(
+            headless=self.headless,
+            args=["--disable-dev-shm-usage"],
+        )
         self._context = await self._browser.new_context(
             viewport={"width": self.viewport_width, "height": self.viewport_height}
         )
@@ -316,7 +513,17 @@ class BrowserDriver:
         if msg.type == "error":
             text = msg.text.strip()
             if text:
-                self._console_errors.append(f"console.error: {text}")
+                loc = getattr(msg, "location", None) or {}
+                loc_url = str(loc.get("url") or "").strip()
+                line_num = loc.get("lineNumber")
+                suffix = ""
+                if loc_url and loc_url not in text:
+                    suffix = (
+                        f" ({loc_url[:140]}:{line_num})"
+                        if line_num is not None
+                        else f" ({loc_url[:140]})"
+                    )
+                self._console_errors.append(f"console.error: {text}{suffix}")
 
     def _on_pageerror(self, err: Any) -> None:
         name = getattr(err, "name", None)
@@ -325,6 +532,10 @@ class BrowserDriver:
             formatted = f"{name}: {message}"
         else:
             formatted = str(err)
+        stack = str(getattr(err, "stack", None) or "")
+        src_url = extract_source_url_from_error(stack)
+        if src_url and src_url not in formatted:
+            formatted = f"{formatted} ({src_url[:140]})"
         self._console_errors.append(formatted)
 
     def _on_response(self, response: Response) -> None:
@@ -362,7 +573,7 @@ class BrowserDriver:
         self._http_errors.clear()
         return console_errors, http_errors
 
-    async def _settle(self, networkidle_timeout_ms: int = 1500, extra_sleep: float = 0.15) -> None:
+    async def _settle(self, networkidle_timeout_ms: int = 1000, extra_sleep: float = 0.2) -> None:
         try:
             await self.page.wait_for_load_state("networkidle", timeout=networkidle_timeout_ms)
         except PlaywrightTimeoutError:
@@ -392,12 +603,118 @@ class BrowserDriver:
         path.write_bytes(raw)
         return base64.b64encode(raw).decode("ascii")
 
+    async def _collect_viewport_interactive_summary(self) -> tuple[str, int, int, int]:
+        """Collect concise ARIA-style interactive elements currently inside the viewport + scroll metrics."""
+        try:
+            data = await self.page.evaluate(
+                """() => {
+                    const vh = window.innerHeight || 800;
+                    const scrollY = Math.round(window.scrollY || 0);
+                    const scrollHeight = Math.round(document.documentElement.scrollHeight || document.body.scrollHeight || vh);
+                    const sel = 'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="searchbox"], [role="spinbutton"], [role="combobox"], [role="tab"], [role="checkbox"]';
+                    const nodes = Array.from(document.querySelectorAll(sel));
+                    const items = [];
+                    const seen = new Set();
+                    for (const el of nodes) {
+                        if (items.length >= 35) break;
+                        const rect = el.getBoundingClientRect();
+                        if (!rect || rect.width < 2 || rect.height < 2) continue;
+                        if (rect.bottom <= 0 || rect.top >= vh) continue;
+                        const style = window.getComputedStyle(el);
+                        if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
+                        const tag = el.tagName.toLowerCase();
+                        let role = (el.getAttribute('role') || '').toLowerCase();
+                        if (!role) {
+                            if (tag === 'a') role = 'link';
+                            else if (tag === 'button') role = 'button';
+                            else if (tag === 'select') role = 'combobox';
+                            else if (tag === 'textarea') role = 'textbox';
+                            else if (tag === 'input') {
+                                const t = (el.getAttribute('type') || 'text').toLowerCase();
+                                if (t === 'hidden') continue;
+                                if (t === 'number') role = 'spinbutton';
+                                else if (t === 'search') role = 'searchbox';
+                                else if (t === 'checkbox') role = 'checkbox';
+                                else if (t === 'radio') role = 'radio';
+                                else if (t === 'submit' || t === 'button') role = 'button';
+                                else role = 'textbox';
+                            }
+                        }
+                        if (!role) continue;
+                        let name = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim();
+                        if (!name && el.id) {
+                            const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                            if (lbl) name = (lbl.innerText || '').trim();
+                        }
+                        if (!name) {
+                            name = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                        }
+                        if (!name) {
+                            const img = el.querySelector('img[alt]');
+                            if (img) name = (img.getAttribute('alt') || '').trim();
+                        }
+                        if (name.length > 60) name = name.slice(0, 60) + '...';
+                        const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(el.value || '').trim().slice(0, 30) : '';
+                        const line = name
+                            ? (val ? `- ${role} "${name}": "${val}"` : `- ${role} "${name}"`)
+                            : (val ? `- ${role}: "${val}"` : `- ${role}`);
+                        if (seen.has(line)) continue;
+                        seen.add(line);
+                        items.push(line);
+                    }
+                    return { summary: items.join('\\n'), scrollY, scrollHeight, vh };
+                }"""
+            )
+            if isinstance(data, dict):
+                return (
+                    str(data.get("summary") or ""),
+                    int(data.get("scrollY") or 0),
+                    int(data.get("scrollHeight") or 0),
+                    int(data.get("vh") or self.viewport_height),
+                )
+        except PlaywrightError:
+            pass
+        return "", 0, 0, self.viewport_height
+
     async def get_aria_snapshot(self, max_chars: int = ARIA_MAX_CHARS) -> str:
         try:
-            raw = await self.page.locator("body").aria_snapshot(timeout=self.action_timeout_ms)
+            body_raw = await self.page.locator("body").aria_snapshot(timeout=self.action_timeout_ms)
         except PlaywrightError:
-            raw = ""
-        return truncate_aria_snapshot(raw, max_chars=max_chars)
+            body_raw = ""
+
+        dialog_raw = ""
+        try:
+            dialog_loc = self.page.locator('[role="dialog"], [role="alertdialog"], [aria-modal="true"]').first
+            if await dialog_loc.count() > 0 and await dialog_loc.is_visible():
+                dialog_raw = await dialog_loc.aria_snapshot(timeout=1500)
+        except PlaywrightError:
+            dialog_raw = ""
+
+        viewport_summary, scroll_y, scroll_height, vh = await self._collect_viewport_interactive_summary()
+
+        # Fast path when entire page fits comfortably and isn't scrolled
+        body_cleaned = _clean_aria_text(body_raw)
+        if len(body_cleaned) <= max_chars and scroll_y <= 0 and not dialog_raw.strip():
+            return body_cleaned
+
+        main_raw = ""
+        try:
+            main_loc = self.page.locator('main, [role="main"]').first
+            if await main_loc.count() > 0:
+                main_raw = await main_loc.aria_snapshot(timeout=2000)
+        except PlaywrightError:
+            main_raw = ""
+
+        return compose_smart_aria_snapshot(
+            body_snapshot=body_raw,
+            main_snapshot=main_raw,
+            dialog_snapshot=dialog_raw,
+            viewport_summary=viewport_summary,
+            scroll_y=scroll_y,
+            scroll_height=scroll_height,
+            viewport_height=vh,
+            max_chars=max_chars,
+        )
 
     async def observe(self, *, include_screenshot: bool = False) -> BrowserObservation:
         aria = await self.get_aria_snapshot()
@@ -537,8 +854,16 @@ class BrowserDriver:
                 locator = await self._resolve_locator(action="click", role=role, name=name)
                 if locator is None:
                     raise LookupError(f"Could not locate clickable element (role={role!r}, name={name!r})")
+                url_before = self.page.url
                 await locator.click(timeout=self.action_timeout_ms)
                 await self._settle()
+                # Allow SPA client-side routers (Next.js/React Router) a brief window to finish URL transitions
+                if (role or "").strip().lower() in ("link", "") and self.page.url == url_before:
+                    try:
+                        await self.page.wait_for_url(lambda u: u != url_before, timeout=400)
+                        await self._settle(networkidle_timeout_ms=1000, extra_sleep=0.15)
+                    except PlaywrightTimeoutError:
+                        pass
 
             elif norm_action == "dblclick":
                 locator = await self._resolve_locator(action="dblclick", role=role, name=name)
@@ -583,11 +908,24 @@ class BrowserDriver:
                     await self.page.keyboard.press(key)
                 await self._settle()
 
+            elif norm_action == "scroll":
+                direction = (value or "down").strip().lower()
+                target_desc = f"scroll:{direction}"
+                if direction == "up":
+                    await self.page.evaluate("() => window.scrollBy(0, -Math.round(window.innerHeight * 0.8))")
+                elif direction == "top":
+                    await self.page.evaluate("() => window.scrollTo(0, 0)")
+                elif direction == "bottom":
+                    await self.page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+                else:
+                    await self.page.evaluate("() => window.scrollBy(0, Math.round(window.innerHeight * 0.8))")
+                await self._settle(networkidle_timeout_ms=800, extra_sleep=0.3)
+
             else:
                 raise ValueError(f"Unsupported browser action: {action!r}")
 
         except Exception as exc:
-            error_msg = str(exc)
+            error_msg = summarize_action_error(str(exc))
 
         console_errors, http_errors = await self.drain_errors()
         shot: str | None = None

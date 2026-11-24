@@ -338,88 +338,196 @@ async def test_blackbox_api_postgres_checkpoints_sse_and_stop(
     app = create_app(settings, llm_factory=llm_factory)
 
     async with app.router.lifespan_context(app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            # 1. Start a Black-Box run
-            create_res = await client.post(
-                "/api/runs",
-                json={
-                    "target_url": base_url,
-                    "goal": "Test promo codes at checkout",
-                    "mode": "blackbox",
-                    "stop_on_first_bug": True,
-                },
-            )
-            assert create_res.status_code == 201
-            created = create_res.json()
-            run_id = created["run_id"]
-            thread_id = created["thread_id"]
-
-            # 2. Wait for background run to finish, then connect LATE to SSE to verify replay
-            for _ in range(120):
-                detail = (await client.get(f"/api/runs/{run_id}")).json()
-                if detail["status"] != "running":
-                    break
-                await asyncio.sleep(0.25)
-
-            assert detail["status"] == "completed", detail
-            assert len(detail["findings"]) == 1
-            assert detail["findings"][0]["status"] == "repro_verified"
-            assert detail["total_cost_usd"] > 0
-            assert len(detail["action_history"]) >= 2
-            assert detail["action_history"][0]["action"] == "fill"
-
-            # Verify GET /api/runs lists the run and GET /api/analytics aggregates it
-            listed = (await client.get("/api/runs")).json()["runs"]
-            assert any(
-                r["id"] == run_id and r["finding_count"] == 1 and r["verified_count"] == 1
-                for r in listed
-            )
-            analytics_res = await client.get("/api/analytics?days=14")
-            assert analytics_res.status_code == 200
-            analytics = analytics_res.json()
-            assert analytics["summary"]["total_runs"] >= 1
-            assert analytics["summary"]["verified_findings"] >= 1
-            assert any(r["id"] == run_id for r in analytics["recent_runs"])
-            assert len(analytics["daily"]) >= 1
-            assert len(analytics["breakdowns"]["by_status"]) >= 1
-
-            # Verify Postgres LangGraph checkpoints were actually persisted for thread_id
-            db = app.state.db
-            async with db.pool.connection() as conn:
-                cur = await conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM checkpoints WHERE thread_id = %s",
-                    (thread_id,),
+        created_runs: list[tuple[str, str]] = []
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                # 1. Start a Black-Box run
+                create_res = await client.post(
+                    "/api/runs",
+                    json={
+                        "target_url": base_url,
+                        "goal": "Test promo codes at checkout",
+                        "mode": "blackbox",
+                        "stop_on_first_bug": True,
+                    },
                 )
-                row = await cur.fetchone()
-                assert row is not None and row["cnt"] >= 2
+                assert create_res.status_code == 201
+                created = create_res.json()
+                run_id = created["run_id"]
+                thread_id = created["thread_id"]
+                created_runs.append((run_id, thread_id))
 
-            # Verify late-subscriber SSE replay order via HTTP /api/runs/{run_id}/stream
-            sse_events: list[dict[str, Any]] = []
-            async with client.stream("GET", f"/api/runs/{run_id}/stream") as sse_res:
-                assert sse_res.status_code == 200
-                async for line in sse_res.aiter_lines():
-                    if line.startswith("data:"):
-                        sse_events.append(json.loads(line.removeprefix("data:").strip()))
-            replayed_types = [ev["type"] for ev in sse_events]
-            assert "step" in replayed_types
-            assert "finding" in replayed_types
-            assert replayed_types[-1] == "done"
+                # 2. Wait for background run to finish, then connect LATE to SSE to verify replay
+                for _ in range(120):
+                    detail = (await client.get(f"/api/runs/{run_id}")).json()
+                    if detail["status"] != "running":
+                        break
+                    await asyncio.sleep(0.25)
 
-            # 3. Verify POST /api/runs/{id}/stop cancels an active run cleanly
-            call_mode["slow"] = True
-            stop_create = await client.post(
-                "/api/runs",
-                json={"target_url": base_url, "goal": "Slow run", "mode": "blackbox"},
-            )
-            assert stop_create.status_code == 201
-            slow_run_id = stop_create.json()["run_id"]
-            await asyncio.sleep(0.2)
+                assert detail["status"] == "completed", detail
+                assert len(detail["findings"]) == 1
+                assert detail["findings"][0]["status"] == "repro_verified"
+                assert detail["total_cost_usd"] > 0
+                assert len(detail["action_history"]) >= 2
+                assert detail["action_history"][0]["action"] == "fill"
 
-            stop_res = await client.post(f"/api/runs/{slow_run_id}/stop")
-            assert stop_res.status_code == 200
-            assert stop_res.json()["status"] == "cancelled"
+                # Verify GET /api/runs lists the run and GET /api/analytics aggregates it
+                listed = (await client.get("/api/runs")).json()["runs"]
+                assert any(
+                    r["id"] == run_id and r["finding_count"] == 1 and r["verified_count"] == 1
+                    for r in listed
+                )
+                analytics_res = await client.get("/api/analytics?days=14")
+                assert analytics_res.status_code == 200
+                analytics = analytics_res.json()
+                assert analytics["summary"]["total_runs"] >= 1
+                assert analytics["summary"]["verified_findings"] >= 1
+                assert any(r["id"] == run_id for r in analytics["recent_runs"])
+                assert len(analytics["daily"]) >= 1
+                assert len(analytics["breakdowns"]["by_status"]) >= 1
 
-            await asyncio.sleep(0.3)
-            stopped_detail = (await client.get(f"/api/runs/{slow_run_id}")).json()
-            assert stopped_detail["status"] == "cancelled"
+                # Verify Postgres LangGraph checkpoints were actually persisted for thread_id
+                db = app.state.db
+                async with db.pool.connection() as conn:
+                    cur = await conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM checkpoints WHERE thread_id = %s",
+                        (thread_id,),
+                    )
+                    row = await cur.fetchone()
+                    assert row is not None and row["cnt"] >= 2
+
+                # Verify late-subscriber SSE replay order via HTTP /api/runs/{run_id}/stream
+                sse_events: list[dict[str, Any]] = []
+                async with client.stream("GET", f"/api/runs/{run_id}/stream") as sse_res:
+                    assert sse_res.status_code == 200
+                    async for line in sse_res.aiter_lines():
+                        if line.startswith("data:"):
+                            sse_events.append(json.loads(line.removeprefix("data:").strip()))
+                replayed_types = [ev["type"] for ev in sse_events]
+                assert "step" in replayed_types
+                assert "finding" in replayed_types
+                assert replayed_types[-1] == "done"
+
+                # 3. Verify POST /api/runs/{id}/stop cancels an active run cleanly
+                call_mode["slow"] = True
+                stop_create = await client.post(
+                    "/api/runs",
+                    json={"target_url": base_url, "goal": "Slow run", "mode": "blackbox"},
+                )
+                assert stop_create.status_code == 201
+                slow_run_id = stop_create.json()["run_id"]
+                created_runs.append((slow_run_id, stop_create.json()["thread_id"]))
+                await asyncio.sleep(0.2)
+
+                stop_res = await client.post(f"/api/runs/{slow_run_id}/stop")
+                assert stop_res.status_code == 200
+                assert stop_res.json()["status"] == "cancelled"
+
+                await asyncio.sleep(0.3)
+                stopped_detail = (await client.get(f"/api/runs/{slow_run_id}")).json()
+                assert stopped_detail["status"] == "cancelled"
+        finally:
+            if created_runs and app.state.db.pool is not None:
+                async with app.state.db.pool.connection() as conn:
+                    for rid, tid in created_runs:
+                        await conn.execute("DELETE FROM runs WHERE id = %s", (rid,))
+                        await conn.execute("DELETE FROM checkpoints WHERE thread_id = %s", (tid,))
+                        await conn.execute("DELETE FROM checkpoint_blobs WHERE thread_id = %s", (tid,))
+                        await conn.execute("DELETE FROM checkpoint_writes WHERE thread_id = %s", (tid,))
+
+
+async def test_reproducer_retries_once_on_passed_no_bug(
+    demo_target_server: tuple[str, int],
+    tmp_path: Path,
+) -> None:
+    """When Attempt 1 passes without waiting/reproducing the bug, Reproducer retries once with feedback."""
+    base_url, port = demo_target_server
+    httpx.post(f"{base_url}/reset", timeout=5.0).raise_for_status()
+
+    settings = Settings(
+        openrouter_api_key="test-key",
+        demo_target_port=port,
+        manage_demo_target=False,
+    )
+    events = RunEventBus()
+    run_id = "run_repro_retry_passed"
+    thread_id = "thread_repro_retry_passed"
+    cancel_event = events.create_channel(run_id)
+
+    too_fast_passing_script = """```python
+import os
+from playwright.sync_api import sync_playwright
+
+BASE_URL = os.environ.get("TARGET_URL", "http://127.0.0.1:8081")
+
+def test_repro_too_fast():
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(BASE_URL, wait_until="domcontentloaded")
+            assert True
+        finally:
+            browser.close()
+```"""
+
+    scripted_llm = ScriptedOpenRouterClient(
+        settings,
+        responses=[
+            json.dumps(
+                {
+                    "thought": "Fill invalid promo code.",
+                    "action": "fill",
+                    "role": "textbox",
+                    "name": "Promo code",
+                    "value": "INVALIDCODE",
+                    "suspect_bug": None,
+                }
+            ),
+            json.dumps(
+                {
+                    "thought": "Click Apply Promo to trigger 500.",
+                    "action": "click",
+                    "role": "button",
+                    "name": "Apply Promo",
+                    "value": None,
+                    "suspect_bug": None,
+                }
+            ),
+            # Reproducer attempt 1 passes GREEN without reproducing -> should retry!
+            too_fast_passing_script,
+            # Reproducer attempt 2 reproduces RED cleanly
+            BUG_A_REPRO_SCRIPT,
+        ],
+    )
+
+    state = initial_agent_state(
+        run_id=run_id,
+        target_url=base_url,
+        mode="blackbox",
+        goal="Test promo codes",
+        stop_on_first_bug=True,
+    )
+    async with BrowserDriver(headless=True) as driver:
+        ctx = RunContext(
+            run_id=run_id,
+            driver=driver,
+            llm=scripted_llm,
+            db=None,
+            events=events,
+            settings=settings,
+            screenshot_dir=tmp_path / "shots",
+            cancel_event=cancel_event,
+        )
+        graph = build_blackbox_graph(ctx, checkpointer=MemorySaver())
+        result = await graph.ainvoke(
+            state,
+            config={"configurable": {"thread_id": thread_id}},
+        )
+
+    assert len(result["findings"]) == 1
+    assert result["findings"][0]["status"] == "repro_verified"
+    # Verify retry feedback mentioning PASSED (GREEN) was passed to the second reproducer LLM call
+    assert len(scripted_llm.calls) == 4
+    assert "PASSED (GREEN)" in scripted_llm.calls[3][1]["content"]

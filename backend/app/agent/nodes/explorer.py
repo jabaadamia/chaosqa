@@ -7,7 +7,12 @@ from typing import Any
 from backend.app.agent.context import RunContext
 from backend.app.agent.parsing import extract_json_object
 from backend.app.agent.state import ActionRecord, AgentState, Finding
-from backend.app.browser.driver import detect_bot_challenge, format_navigation_error
+from backend.app.browser.driver import (
+    detect_bot_challenge,
+    extract_source_url_from_error,
+    format_navigation_error,
+    is_same_site_url,
+)
 from backend.app.llm import BudgetExceededError
 
 logger = logging.getLogger("chaosqa.explorer")
@@ -17,21 +22,21 @@ EXPLORER_SYSTEM_PROMPT = """You are ChaosQA Explorer, an autonomous adversarial 
 Your job:
 1. Explore the page thoughtfully and test edge cases aligned with the user's goal (or general flows if no goal is given): invalid or empty form inputs, boundary/negative/zero numeric values, empty-state actions, unexpected click sequences, rapid duplicate submissions, and inconsistent UI or calculation state.
 2. Observe the ARIA snapshot, recent actions, and console/HTTP errors carefully.
-3. Flag `suspect_bug` ONLY when you observe concrete, undeniable evidence of a real bug:
-   - Unhandled HTTP 5xx server error
-   - Uncaught JavaScript runtime error (TypeError, ReferenceError, etc.)
-   - Broken business logic or UI corruption (e.g., invalid/negative computed totals or counts, duplicate records created from a single action, NaN/undefined rendered in UI, broken form validation, or crashed layout)
-   Do NOT invent or speculate about bugs on healthy applications.
+3. Flag `suspect_bug` ONLY when you observe concrete, undeniable evidence of a real first-party bug:
+   - Unhandled first-party HTTP 5xx server error
+   - Uncaught first-party JavaScript runtime error (TypeError, ReferenceError, etc.)
+   - Broken business logic or UI corruption (e.g., invalid/negative computed totals or counts, duplicate records created from a single action, NaN/undefined rendered in UI, broken form validation, malformed navigation routes/404s, or crashed layout)
+   Do NOT invent or speculate about bugs on healthy applications, and ignore third-party tracker/analytics noise.
 4. NEVER re-report a bug that is already listed in "Already Verified Findings".
-5. Return `"action": "done"` when the user's goal has been satisfied (including after verifying the goal's bug) or when you have thoroughly tested the page and found no further bugs.
+5. Return `"action": "done"` ONLY when all testable parts of the user's goal have been covered (or after verifying the goal's bug) or when you have thoroughly tested the page and found no further bugs. If one sub-flow in a multi-part goal is unavailable or blocked, pivot to test the remaining parts of the goal before returning `"done"`.
 
 Respond with a single JSON object (no prose outside JSON) matching this schema:
 {
   "thought": "Brief 1-2 sentence reasoning about what you observe and your next test step.",
-  "action": "click" | "dblclick" | "fill" | "press" | "select" | "navigate" | "done",
+  "action": "click" | "dblclick" | "fill" | "press" | "select" | "scroll" | "navigate" | "done",
   "role": "ARIA role from the snapshot (e.g. button, textbox, spinbutton, link, combobox) or null",
   "name": "Exact accessible name/label from the snapshot, or null",
-  "value": "String value for fill/select/press/navigate, or null",
+  "value": "String value for fill/select/press/navigate, or 'down'|'up'|'top'|'bottom' for scroll, or null",
   "suspect_bug": null OR {
     "title": "Short bug title",
     "severity": "high" | "medium" | "low",
@@ -41,12 +46,13 @@ Respond with a single JSON object (no prose outside JSON) matching this schema:
 }
 
 Important tips:
-- Use exact `role` and `name` strings as shown in the ARIA snapshot (e.g. `<input type="number">` has role `"spinbutton"`).
+- Use exact `role` and `name` strings as shown in the ARIA snapshot or Viewport Interactive Elements (e.g. `<input type="number">` has role `"spinbutton"`). NEVER guess or invent element names that do not appear in the current snapshot.
+- If the ARIA snapshot is truncated or target controls (products, forms, footers) are below the fold, use `"action": "scroll"` with `"value": "down"` to reveal them instead of guessing hidden locators.
 - Note ARIA snapshot syntax: `- textbox "Search"` has accessible name `"Search"`, whereas `- textbox: "abc"` is an **unlabeled** textbox whose current *value* is `"abc"` — target unlabeled inputs with `"name": null`, NOT `"name": "abc"`.
 - After filling a search or form input, remember to submit it (via `"action": "press"` with `"value": "Enter"` or clicking the submit button) before evaluating results.
 - If you already see concrete bug evidence in the current snapshot or errors (such as an impossible negative total, duplicate submission, HTTP 5xx, or uncaught JS exception), set `suspect_bug` immediately and set `action` to `"done"` (or no-op) so the Reproducer verifies it right away.
 - Use `"dblclick"` when testing rapid double-click / duplicate-submission behavior on a submit button.
-- If a previous action failed with a locator error, pick a different role/name directly from the ARIA snapshot."""
+- NEVER repeat an identical action that just failed in `Recent Action History`. Read its `error` field carefully: if an overlay/banner/modal intercepts clicks, dismiss that overlay first; if a locator was not found, pick a different visible element from the snapshot or `"scroll"`."""
 
 
 def _is_uncaught_js_error(msg: str) -> bool:
@@ -81,14 +87,60 @@ def _finding_signatures(findings: list[Finding]) -> set[str]:
     return sigs
 
 
+def _is_first_party_console_error(msg: str, target_url: str) -> bool:
+    if not target_url:
+        return True
+    src_url = extract_source_url_from_error(msg)
+    if not src_url:
+        return True
+    return is_same_site_url(src_url, target_url)
+
+
+def _filter_first_party_errors(
+    console_errors: list[str],
+    http_errors: list[dict[str, Any]],
+    target_url: str,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    if not target_url:
+        return list(console_errors), list(http_errors)
+    fp_console = [err for err in console_errors if _is_first_party_console_error(err, target_url)]
+    fp_http = [
+        err
+        for err in http_errors
+        if is_same_site_url(str(err.get("url") or ""), target_url)
+    ]
+    return fp_console, fp_http
+
+
+def _normalize_console_error_for_signature(err: str) -> str:
+    # Strip appended source URL suffix ` (https://...)` so identical errors across pages share one signature
+    base = err.split(" (http", 1)[0].strip()
+    return base[:80].lower()
+
+
+def _should_auto_flag_load_bug(state: AgentState) -> bool:
+    # In White-Box mode with a specific functional goal, let Explorer decide whether a load error
+    # is relevant instead of hijacking the single-bug patch flow before Step 1.
+    if state["mode"] == "whitebox" and state.get("goal", "").strip():
+        goal_lower = state["goal"].lower()
+        return any(
+            token in goal_lower
+            for token in ("load", "console", "500", "crash", "general", "audit", "error")
+        )
+    return True
+
+
 def _detect_severe_post_action_bug(
     *,
     action_desc: str,
     console_errors: list[str],
     http_errors: list[dict[str, Any]],
     existing_signatures: set[str],
+    target_url: str = "",
 ) -> dict[str, Any] | None:
-    server_5xx = [err for err in http_errors if int(err.get("status", 0)) >= 500]
+    fp_console, fp_http = _filter_first_party_errors(console_errors, http_errors, target_url)
+
+    server_5xx = [err for err in fp_http if int(err.get("status", 0)) >= 500]
     if server_5xx:
         first = server_5xx[0]
         url = str(first.get("url", ""))
@@ -103,23 +155,23 @@ def _detect_severe_post_action_bug(
                     f"Body snippet: {first.get('body_snippet', '')[:200]}"
                 ),
                 "signature": sig,
-                "console_errors": console_errors,
-                "http_errors": http_errors,
+                "console_errors": fp_console,
+                "http_errors": fp_http,
             }
 
-    uncaught = [err for err in console_errors if _is_uncaught_js_error(err)]
+    uncaught = [err for err in fp_console if _is_uncaught_js_error(err)]
     if uncaught:
         first_err = uncaught[0]
-        sig = f"console_error:{first_err[:80].lower()}"
+        sig = f"console_error:{_normalize_console_error_for_signature(first_err)}"
         if sig not in existing_signatures:
             return {
-                "title": f"Uncaught JS error: {first_err[:80]}",
+                "title": f"Uncaught JS error: {first_err.split(' (http', 1)[0][:80]}",
                 "severity": "high",
                 "category": "console_error",
                 "summary": f"Action '{action_desc}' triggered uncaught browser error: {first_err}",
                 "signature": sig,
-                "console_errors": console_errors,
-                "http_errors": http_errors,
+                "console_errors": fp_console,
+                "http_errors": fp_http,
             }
 
     return None
@@ -245,30 +297,70 @@ def make_explorer_node(ctx: RunContext):
                     "error": bot_block,
                 }
 
-            load_bug = _detect_severe_post_action_bug(
-                action_desc=f"navigate {state['target_url']}",
-                console_errors=obs.console_errors,
-                http_errors=obs.http_errors,
-                existing_signatures=existing_sigs,
+            load_bug = (
+                _detect_severe_post_action_bug(
+                    action_desc=f"navigate {state['target_url']}",
+                    console_errors=obs.console_errors,
+                    http_errors=obs.http_errors,
+                    existing_signatures=existing_sigs,
+                    target_url=state["target_url"],
+                )
+                if _should_auto_flag_load_bug(state)
+                else None
             )
             if load_bug is not None:
                 shot_path = ctx.screenshot_dir / "step_0_bug.jpg"
                 await ctx.driver.save_screenshot(shot_path)
                 load_bug["screenshot_path"] = str(shot_path)
+                load_thought = f"Detected severe first-party error on initial page load: {load_bug['title']}"
+                load_record = ActionRecord(
+                    step=0,
+                    action="navigate",
+                    target=state["target_url"],
+                    value=None,
+                    url_after=obs.url,
+                    error=None,
+                    console_errors=load_bug["console_errors"],
+                    http_errors=load_bug["http_errors"],
+                    thought=load_thought,
+                )
+                action_history.append(load_record)
+                await ctx.events.emit(
+                    ctx.run_id,
+                    "step",
+                    {
+                        "node": "explorer",
+                        "step": 0,
+                        "max_steps": state["max_steps"],
+                        "thought": load_thought,
+                        "action": "navigate",
+                        "target": state["target_url"],
+                        "url": obs.url,
+                        "console_errors": load_bug["console_errors"],
+                        "http_errors": load_bug["http_errors"],
+                        "cost_usd": state["total_cost_usd"],
+                    },
+                )
                 return {
                     "visited_urls": visited_urls,
+                    "action_history": action_history,
                     "suspected_bug": load_bug,
+                    "repro_attempts": 0,
+                    "repro_feedback": None,
                 }
         else:
             obs = await ctx.driver.observe(include_screenshot=False)
 
+        fp_obs_console, fp_obs_http = _filter_first_party_errors(
+            obs.console_errors, obs.http_errors, state["target_url"]
+        )
         user_prompt = _build_explorer_user_prompt(
             state=state,
             current_url=obs.url,
             page_title=obs.title,
             aria_snapshot=obs.aria_snapshot,
-            pending_console_errors=obs.console_errors,
-            pending_http_errors=obs.http_errors,
+            pending_console_errors=fp_obs_console,
+            pending_http_errors=fp_obs_http,
         )
 
         try:
@@ -433,12 +525,13 @@ def make_explorer_node(ctx: RunContext):
                 **totals,
             )
 
-        # Auto-detect severe post-action bugs (HTTP 5xx or uncaught JS error) to save an LLM turn
+        # Auto-detect severe post-action bugs (first-party HTTP 5xx or uncaught JS error) to save an LLM turn
         auto_bug = _detect_severe_post_action_bug(
             action_desc=f"{record['action']} {record['target']}".strip(),
             console_errors=action_result.console_errors,
             http_errors=action_result.http_errors,
             existing_signatures=existing_sigs,
+            target_url=state["target_url"],
         )
         if auto_bug is not None:
             shot_path = ctx.screenshot_dir / f"step_{next_step}_auto_bug.jpg"

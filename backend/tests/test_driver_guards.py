@@ -1,7 +1,19 @@
 from __future__ import annotations
 
-from backend.app.agent.nodes.explorer import _finding_signatures
-from backend.app.browser.driver import BrowserDriver, detect_bot_challenge, format_navigation_error
+from backend.app.agent.nodes.explorer import (
+    _detect_severe_post_action_bug,
+    _finding_signatures,
+    _should_auto_flag_load_bug,
+)
+from backend.app.agent.state import initial_agent_state
+from backend.app.browser.driver import (
+    BrowserDriver,
+    detect_bot_challenge,
+    extract_source_url_from_error,
+    format_navigation_error,
+    is_same_site_url,
+    summarize_action_error,
+)
 from backend.app.browser.runner import classify_pytest_result
 
 
@@ -171,3 +183,114 @@ async def test_resolve_locator_does_not_hijack_unrelated_sole_visible_input() ->
     matched = await driver._resolve_locator(action="fill", role="textbox", name="!@#$%")
     assert matched is not None
     assert await matched.input_value() == "!@#$%"
+
+
+def test_is_same_site_url_and_source_url_extraction() -> None:
+    assert is_same_site_url("https://www.kiu.edu.ge/js/app.js", "https://kiu.edu.ge/") is True
+    assert is_same_site_url("https://api.2nabiji.ge/api/auth/me", "https://2nabiji.ge/ge") is True
+    assert is_same_site_url("http://127.0.0.1:8081/api/cart", "http://localhost:8081/") is True
+    assert is_same_site_url("https://www.googletagmanager.com/gtm.js", "https://www.kiu.edu.ge/") is False
+    assert is_same_site_url("https://connect.facebook.net/en_US/fbevents.js", "https://2nabiji.ge/ge") is False
+    assert is_same_site_url("/relative/script.js", "https://2nabiji.ge/ge") is True
+
+    assert (
+        extract_source_url_from_error(
+            "TypeError: Cannot read properties of null (https://www.kiu.edu.ge/assets/main.js:42:5)"
+        )
+        == "https://www.kiu.edu.ge/assets/main.js:42:5"
+    )
+
+
+def test_summarize_action_error_condenses_overlay_intercept_and_call_logs() -> None:
+    raw_overlay = (
+        "Locator.click: Timeout 5000ms exceeded.\n"
+        "Call log:\n"
+        "  - waiting for get_by_role(\"link\", name=\"Fruits\").first\n"
+        "  - attempting click action\n"
+        "    9 x waiting for element to be visible, enabled and stable\n"
+        "      - <div class=\"MobileBanner_mobileBannerBackdrop__DquQ0\"></div> from "
+        "<div class=\"MobileBanner_mobileBanner__0mVjV\">...</div> subtree intercepts pointer events\n"
+    )
+    summary = summarize_action_error(raw_overlay)
+    assert len(summary) < 220
+    assert "MobileBanner_mobileBannerBackdrop__DquQ0" in summary
+    assert "dismiss" in summary.lower()
+
+
+def test_detect_severe_post_action_bug_filters_third_party_and_dedupes_stack_urls() -> None:
+    # Third-party 500 and third-party pageerror must be ignored
+    ignored = _detect_severe_post_action_bug(
+        action_desc="navigate https://2nabiji.ge/ge",
+        console_errors=["TypeError: fbq is not defined (https://connect.facebook.net/fbevents.js:12)"],
+        http_errors=[{"status": 500, "method": "GET", "url": "https://analytics.thirdparty.io/ping"}],
+        existing_signatures=set(),
+        target_url="https://2nabiji.ge/ge",
+    )
+    assert ignored is None
+
+    # First-party 500 is caught
+    caught_500 = _detect_severe_post_action_bug(
+        action_desc="navigate https://2nabiji.ge/ge",
+        console_errors=[],
+        http_errors=[
+            {
+                "status": 500,
+                "method": "GET",
+                "url": "https://2nabiji.ge/api/auth/me",
+                "body_snippet": "The user does not have a valid session.",
+            }
+        ],
+        existing_signatures=set(),
+        target_url="https://2nabiji.ge/ge",
+    )
+    assert caught_500 is not None
+    assert caught_500["category"] == "http_500"
+
+    # First-party pageerror signature strips appended script URL so repeated page loads dedupe cleanly
+    caught_js = _detect_severe_post_action_bug(
+        action_desc="navigate https://www.kiu.edu.ge/",
+        console_errors=[
+            "TypeError: Cannot read properties of null (reading 'setAttribute') (https://www.kiu.edu.ge/js/main.js:88)"
+        ],
+        http_errors=[],
+        existing_signatures=set(),
+        target_url="https://www.kiu.edu.ge/",
+    )
+    assert caught_js is not None
+    assert caught_js["signature"] == "console_error:typeerror: cannot read properties of null (reading 'setattribute')"
+    deduped = _detect_severe_post_action_bug(
+        action_desc="click link:geo",
+        console_errors=[
+            "TypeError: Cannot read properties of null (reading 'setAttribute') (https://www.kiu.edu.ge/geo/js/other.js:9)"
+        ],
+        http_errors=[],
+        existing_signatures={caught_js["signature"]},
+        target_url="https://www.kiu.edu.ge/",
+    )
+    assert deduped is None
+
+
+def test_should_auto_flag_load_bug_respects_whitebox_goal_focus() -> None:
+    bb_state = initial_agent_state(
+        run_id="r1",
+        target_url="https://example.com",
+        mode="blackbox",
+        goal="Test cart checkout",
+    )
+    assert _should_auto_flag_load_bug(bb_state) is True
+
+    wb_narrow = initial_agent_state(
+        run_id="r2",
+        target_url="http://127.0.0.1:8081",
+        mode="whitebox",
+        goal="Set negative cart quantity and verify total",
+    )
+    assert _should_auto_flag_load_bug(wb_narrow) is False
+
+    wb_console_goal = initial_agent_state(
+        run_id="r3",
+        target_url="http://127.0.0.1:8081",
+        mode="whitebox",
+        goal="Check page load for uncaught console errors",
+    )
+    assert _should_auto_flag_load_bug(wb_console_goal) is True
