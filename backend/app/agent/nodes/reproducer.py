@@ -41,6 +41,8 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
 7. Assert the EXPECTED HEALTHY BEHAVIOR so that:
    - On the buggy app, the test FAILS with a clear `AssertionError` (RED).
    - Once the bug is fixed, the exact same test PASSES (GREEN).
+   - Keep assertions **MINIMAL and direct** (1–2 assertions proving the core invariant; do NOT pile on redundant secondary assertions on unrelated UI elements that may fail on GREEN).
+   - IMPORTANT DOM vs. ARIA rule: an ARIA accessible name shown in snapshots (e.g., `link "Shopping bag, 15 items"`) often comes from `aria-label`, NOT `.text_content()`! Never regex-match an ARIA name against `.text_content()` — read `.input_value()`, `.get_attribute("aria-label")`, or direct visible element text instead.
    Examples:
    - HTTP 5xx bug: `assert not server_errors, f"Unexpected HTTP 5xx server error: {server_errors}"`
    - Uncaught JS error: `assert not page_errors, f"Uncaught JS pageerror: {page_errors}"`

@@ -39,6 +39,7 @@ Your job:
 
 STRICT RULES:
 - Every `search` block MUST match the source file verbatim (exact indentation, quotes, and newlines).
+- The git worktree is reset to the clean original files before every retry attempt — ALWAYS copy `search` blocks verbatim from `Relevant Source Files` below, NEVER from `Previous Patch Diff`.
 - Inspect the full relevant file before editing; modify existing handlers, listeners, or routes in place rather than adding duplicate ones.
 - Fix the root cause on the authoritative layer (e.g., server-side validation or concurrency guards alongside client guards when appropriate) while keeping edits as small and targeted as possible. Do not rewrite entire files or reformat unrelated code.
 - Check what the failing Playwright repro test actually asserts: if the backend rejects an invalid input with HTTP 4xx, check whether the frontend error handler (`catch`) also needs to re-render or revert the stale invalid input/UI state so both the server state and browser DOM stay consistent.
