@@ -57,7 +57,15 @@ def test_cost_tracker_fallback_math_gemini_3_8_flash() -> None:
     assert tracker.total_cost_usd == pytest.approx(0.0165)
 
 
-async def test_openrouter_client_prefers_explicit_usage_cost_and_falls_back() -> None:
+async def test_openrouter_client_prefers_explicit_usage_cost_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in (
+        "OPENROUTER_BASE_URL",
+        "LLM_INPUT_COST_PER_MILLION",
+        "LLM_OUTPUT_COST_PER_MILLION",
+    ):
+        monkeypatch.delenv(key, raising=False)
     captured_requests: list[dict] = []
     responses = [
         # Call 1: OpenRouter returns authoritative usage.cost (e.g. with prompt cache discount)
@@ -267,3 +275,110 @@ async def test_openrouter_retries_without_response_format_on_empty_content() -> 
     assert captured_bodies[0]["reasoning"] == {"effort": "low"}
     assert "response_format" not in captured_bodies[1]
     assert resp.content == '{"action":"done"}'
+
+
+async def test_azure_provider_routing_v1_and_classic_and_reasoning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in (
+        "LLM_PROVIDER",
+        "GEMINI_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_BASE_URL",
+        "AZURE_OPENAI_MODEL",
+        "LLM_INPUT_COST_PER_MILLION",
+        "LLM_OUTPUT_COST_PER_MILLION",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(
+            {
+                "url": str(request.url),
+                "api_key": request.headers.get("api-key"),
+                "body": json.loads(request.content.decode("utf-8")),
+            }
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": "gpt-4.1-mini",
+                "choices": [{"message": {"content": '{"action":"done"}'}}],
+                "usage": {"prompt_tokens": 10_000, "completion_tokens": 1_000},
+            },
+        )
+
+    # 1) Plain resource root -> appends /openai/v1/chat/completions
+    s_root = Settings(
+        _env_file=None,
+        llm_provider="azure",
+        azure_openai_api_key="az-key-1",
+        azure_openai_base_url="https://my-foundry.openai.azure.com/",
+        azure_openai_model="gpt-4.1-mini",
+        llm_input_cost_per_million=0.40,
+        llm_output_cost_per_million=1.60,
+    )
+    assert s_root.resolved_llm_provider() == "azure"
+    assert s_root.resolved_llm_model() == "gpt-4.1-mini"
+
+    # 2) Full classic deployment URL -> preserved verbatim
+    classic_url = (
+        "https://my-foundry.openai.azure.com/openai/deployments/gpt-4.1-mini/"
+        "chat/completions?api-version=2025-01-01-preview"
+    )
+    s_classic = Settings(
+        _env_file=None,
+        llm_provider="azure",
+        azure_openai_api_key="az-key-2",
+        azure_openai_base_url=classic_url,
+        azure_openai_model="gpt-4.1-mini",
+    )
+
+    # 3) Reasoning model (gpt-5-mini) + Responses API URL pasted from AI Foundry portal
+    s_gpt5 = Settings(
+        _env_file=None,
+        llm_provider="azure",
+        azure_openai_api_key="az-key-3",
+        azure_openai_base_url=(
+            "https://my-foundry.services.ai.azure.com/api/projects/my-proj/openai/v1/responses"
+        ),
+        azure_openai_model="gpt-5-mini",
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        r1 = await OpenRouterClient(s_root, http_client=http_client).chat_completion(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=1024,
+        )
+        await OpenRouterClient(s_classic, http_client=http_client).chat_completion(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=1024,
+        )
+        await OpenRouterClient(s_gpt5, http_client=http_client).chat_completion(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=2048,
+        )
+
+    assert r1.cost_source == "estimated"
+    # 10k * 0.40/1M + 1k * 1.60/1M = 0.004 + 0.0016 = 0.0056
+    assert r1.call_cost_usd == pytest.approx(0.0056)
+
+    assert captured[0]["url"] == "https://my-foundry.openai.azure.com/openai/v1/chat/completions"
+    assert captured[0]["api_key"] == "az-key-1"
+    assert captured[0]["body"]["max_tokens"] == 1024
+    assert captured[0]["body"]["temperature"] == 0.0
+    assert "reasoning" not in captured[0]["body"]
+
+    assert captured[1]["url"] == classic_url
+    assert captured[1]["api_key"] == "az-key-2"
+
+    assert (
+        captured[2]["url"]
+        == "https://my-foundry.services.ai.azure.com/api/projects/my-proj/openai/v1/chat/completions"
+    )
+    assert captured[2]["api_key"] == "az-key-3"
+    assert captured[2]["body"]["max_completion_tokens"] == 2048
+    assert "max_tokens" not in captured[2]["body"]
+    assert "temperature" not in captured[2]["body"]

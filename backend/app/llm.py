@@ -81,8 +81,31 @@ class CostTracker:
         return call_cost
 
 
+def _resolve_azure_chat_url(base_url: str) -> str:
+    """Normalize an Azure AI Foundry / Azure OpenAI endpoint to its chat completions URL."""
+    cleaned = base_url.strip()
+    if "/chat/completions" in cleaned:
+        return cleaned
+    # If the user pasted the Azure AI Foundry Responses API URL (.../openai/v1/responses),
+    # rewrite it to the sibling Chat Completions endpoint while preserving any query string.
+    if "/responses" in cleaned:
+        path_part, sep, query_part = cleaned.partition("?")
+        if path_part.rstrip("/").endswith("/responses"):
+            rewritten = path_part.rstrip("/")[: -len("/responses")] + "/chat/completions"
+            return f"{rewritten}?{query_part}" if sep else rewritten
+    trimmed = cleaned.rstrip("/")
+    if trimmed.endswith(("/openai/v1", "/models")):
+        return f"{trimmed}/chat/completions"
+    return f"{trimmed}/openai/v1/chat/completions"
+
+
+def _is_openai_reasoning_model(model_name: str) -> bool:
+    lower = model_name.strip().lower()
+    return lower.startswith(("gpt-5", "o1", "o3", "o4"))
+
+
 class OpenRouterClient:
-    """Plain httpx LLM client supporting Google AI Studio (Gemini) and OpenRouter with USD budget caps."""
+    """Plain httpx LLM client supporting Gemini, Azure AI Foundry, and OpenRouter with USD budget caps."""
 
     def __init__(
         self,
@@ -127,6 +150,23 @@ class OpenRouterClient:
                 "messages": messages,
                 "temperature": temperature,
             }
+        elif provider == "azure":
+            if not self.settings.azure_openai_api_key:
+                raise ValueError("AZURE_OPENAI_API_KEY is not configured")
+            if not self.settings.azure_openai_base_url:
+                raise ValueError("AZURE_OPENAI_BASE_URL is not configured")
+            target_model = model or self.settings.azure_openai_model
+            url = _resolve_azure_chat_url(self.settings.azure_openai_base_url)
+            headers = {
+                "api-key": self.settings.azure_openai_api_key,
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": target_model,
+                "messages": messages,
+            }
+            if not _is_openai_reasoning_model(target_model):
+                payload["temperature"] = temperature
         else:
             if not self.settings.openrouter_api_key:
                 raise ValueError("OPENROUTER_API_KEY is not configured")
@@ -147,7 +187,10 @@ class OpenRouterClient:
             }
 
         if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
+            if provider == "azure" and _is_openai_reasoning_model(target_model):
+                payload["max_completion_tokens"] = max_tokens
+            else:
+                payload["max_tokens"] = max_tokens
         if response_format is not None:
             payload["response_format"] = response_format
 
@@ -181,7 +224,11 @@ class OpenRouterClient:
                 await asyncio.sleep(2.0 * (attempt + 1))
                 continue
 
-            provider_label = "Gemini API" if provider == "gemini" else "OpenRouter"
+            provider_label = {
+                "gemini": "Gemini API",
+                "azure": "Azure AI Foundry",
+                "openrouter": "OpenRouter",
+            }[provider]
             raise httpx.HTTPStatusError(
                 f"{provider_label} HTTP {response.status_code}: {detail or response.reason_phrase}",
                 request=response.request,

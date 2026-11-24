@@ -33,8 +33,8 @@ class Settings(BaseSettings):
         description="PostgreSQL connection string (local Docker Postgres or Neon)",
     )
 
-    # LLM provider selection ("auto" prefers GEMINI_API_KEY if set, otherwise OpenRouter)
-    llm_provider: Literal["auto", "gemini", "openrouter"] = Field(default="auto")
+    # LLM provider selection ("auto" prefers GEMINI_API_KEY, then AZURE_OPENAI_API_KEY, else OpenRouter)
+    llm_provider: Literal["auto", "gemini", "openrouter", "azure"] = Field(default="auto")
 
     # Google AI Studio (Gemini OpenAI-compatible endpoint)
     gemini_api_key: str = Field(default="")
@@ -42,6 +42,11 @@ class Settings(BaseSettings):
         default="https://generativelanguage.googleapis.com/v1beta/openai"
     )
     gemini_model: str = Field(default=DEFAULT_GEMINI_MODEL)
+
+    # Azure AI Foundry / Azure OpenAI (OpenAI-compatible v1 or deployment endpoint)
+    azure_openai_api_key: str = Field(default="")
+    azure_openai_base_url: str = Field(default="")
+    azure_openai_model: str = Field(default="gpt-4.1-mini")
 
     # OpenRouter LLM configuration
     openrouter_api_key: str = Field(default="")
@@ -51,16 +56,21 @@ class Settings(BaseSettings):
     llm_output_cost_per_million: float = Field(default=DEFAULT_OUTPUT_COST_PER_MILLION)
     llm_timeout_seconds: float = Field(default=60.0)
 
-    def resolved_llm_provider(self) -> Literal["gemini", "openrouter"]:
-        if self.llm_provider in ("gemini", "openrouter"):
+    def resolved_llm_provider(self) -> Literal["gemini", "openrouter", "azure"]:
+        if self.llm_provider in ("gemini", "openrouter", "azure"):
             return self.llm_provider
         if self.gemini_api_key:
             return "gemini"
+        if self.azure_openai_api_key and self.azure_openai_base_url:
+            return "azure"
         return "openrouter"
 
     def resolved_llm_model(self) -> str:
-        if self.resolved_llm_provider() == "gemini":
+        provider = self.resolved_llm_provider()
+        if provider == "gemini":
             return self.gemini_model
+        if provider == "azure":
+            return self.azure_openai_model
         return self.openrouter_model
 
     # Hard budget guardrails
