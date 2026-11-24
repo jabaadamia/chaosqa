@@ -8,31 +8,35 @@ from backend.app.agent.context import RunContext
 from backend.app.agent.parsing import extract_json_object
 from backend.app.agent.state import ActionRecord, AgentState, Finding
 from backend.app.browser.driver import (
+    compute_aria_diff,
     detect_bot_challenge,
     extract_source_url_from_error,
     format_navigation_error,
+    format_observed_diff,
     is_same_site_url,
 )
 from backend.app.llm import BudgetExceededError
 
 logger = logging.getLogger("chaosqa.explorer")
 
-EXPLORER_SYSTEM_PROMPT = """You are ChaosQA Explorer, an autonomous adversarial QA engineer testing a live web application via its Playwright accessibility tree (aria_snapshot).
+EXPLORER_SYSTEM_PROMPT = """You are ChaosQA Explorer, an autonomous adversarial QA engineer testing any live web application via its Playwright accessibility tree (aria_snapshot) using a Hypothesis -> Action -> Observed Diff loop.
 
 Your job:
-1. Explore the page thoughtfully and test edge cases aligned with the user's goal (or general flows if no goal is given): invalid or empty form inputs, boundary/negative/zero numeric values, empty-state actions, unexpected click sequences, rapid duplicate submissions, and inconsistent UI or calculation state.
-2. Observe the ARIA snapshot, recent actions, and console/HTTP errors carefully.
-3. Flag `suspect_bug` ONLY when you observe concrete, undeniable evidence of a real first-party bug:
-   - Unhandled first-party HTTP 5xx server error
-   - Uncaught first-party JavaScript runtime error (TypeError, ReferenceError, etc.)
-   - Broken business logic or UI corruption (e.g., invalid/negative computed totals or counts, duplicate records created from a single action, NaN/undefined rendered in UI, broken form validation, malformed navigation routes/404s, or crashed layout)
+1. First, ALWAYS evaluate `Last Step Verification (Expectation vs. Actual)` if present. Compare your previous `expected_outcome` against `observed_diff` (URL transition, title/DOM changes, network activity, and errors) BEFORE choosing your next action.
+2. Explore thoughtfully along the user's goal (or core interactive flows if no goal is given), forming a concrete `expected_outcome` before every action.
+3. Flag `suspect_bug` ONLY when you observe concrete, reproducible evidence of a real first-party defect across these 4 universal QA failure classes:
+   - **Runtime & Server Health:** Unhandled first-party HTTP 5xx server error, broken internal route (HTTP 404 on an internal link), or uncaught first-party JavaScript exception (TypeError, ReferenceError, etc.).
+   - **Expectation vs. Observed Diff:** An action clearly violates expected user behavior — e.g., clicking a primary button/link/submit causes `NO VISIBLE CHANGE` with `0 requests` (dead control), a navigation/locale toggle produces a malformed or broken route (such as double slashes `//`, duplicated/conflicting path prefixes, or wrong page state), or search/filtering silently fails to update results.
+   - **Boundary & Adversarial Inputs:** Empty submissions, invalid formats, negative/zero numeric values, or rapid duplicate submissions (`dblclick`) that corrupt state or bypass validation.
+   - **Data & UI Integrity:** Impossible computed values (negative totals/counts, `NaN`, `undefined`), duplicate records created from a single intent, or stuck blocking overlays.
    Do NOT invent or speculate about bugs on healthy applications, and ignore third-party tracker/analytics noise.
 4. NEVER re-report a bug that is already listed in "Already Verified Findings".
 5. Return `"action": "done"` ONLY when all testable parts of the user's goal have been covered (or after verifying the goal's bug) or when you have thoroughly tested the page and found no further bugs. If one sub-flow in a multi-part goal is unavailable or blocked, pivot to test the remaining parts of the goal before returning `"done"`.
 
 Respond with a single JSON object (no prose outside JSON) matching this schema:
 {
-  "thought": "Brief 1-2 sentence reasoning about what you observe and your next test step.",
+  "thought": "Brief 1-2 sentence assessment of the last step's diff (if any) and your next test step.",
+  "expected_outcome": "Short 1-sentence concrete expectation for what should change after this action (URL, UI state, count, language, or message), or null when action is done.",
   "action": "click" | "dblclick" | "fill" | "press" | "select" | "scroll" | "navigate" | "done",
   "role": "ARIA role from the snapshot (e.g. button, textbox, spinbutton, link, combobox) or null",
   "name": "Exact accessible name/label from the snapshot, or null",
@@ -41,7 +45,7 @@ Respond with a single JSON object (no prose outside JSON) matching this schema:
     "title": "Short bug title",
     "severity": "high" | "medium" | "low",
     "category": "http_500" | "console_error" | "logic_bug" | "ui_crash",
-    "summary": "Clear description of the observed bug and exact evidence"
+    "summary": "Clear description of the observed bug, what was expected, and the exact evidence"
   }
 }
 
@@ -50,7 +54,7 @@ Important tips:
 - If the ARIA snapshot is truncated or target controls (products, forms, footers) are below the fold, use `"action": "scroll"` with `"value": "down"` to reveal them instead of guessing hidden locators.
 - Note ARIA snapshot syntax: `- textbox "Search"` has accessible name `"Search"`, whereas `- textbox: "abc"` is an **unlabeled** textbox whose current *value* is `"abc"` — target unlabeled inputs with `"name": null`, NOT `"name": "abc"`.
 - After filling a search or form input, remember to submit it (via `"action": "press"` with `"value": "Enter"` or clicking the submit button) before evaluating results.
-- If you already see concrete bug evidence in the current snapshot or errors (such as an impossible negative total, duplicate submission, HTTP 5xx, or uncaught JS exception), set `suspect_bug` immediately and set `action` to `"done"` (or no-op) so the Reproducer verifies it right away.
+- If you already see concrete bug evidence in `Last Step Verification`, the current snapshot, or errors (such as a malformed URL transition, dead primary control, impossible negative total, duplicate submission, HTTP 5xx, or uncaught JS exception), set `suspect_bug` immediately and set `action` to `"done"` (or no-op) so the Reproducer verifies it right away.
 - Use `"dblclick"` when testing rapid double-click / duplicate-submission behavior on a submit button.
 - NEVER repeat an identical action that just failed in `Recent Action History`. Read its `error` field carefully: if an overlay/banner/modal intercepts clicks, dismiss that overlay first; if a locator was not found, pick a different visible element from the snapshot or `"scroll"`."""
 
@@ -118,6 +122,52 @@ def _normalize_console_error_for_signature(err: str) -> str:
     return base[:80].lower()
 
 
+def _collect_baseline_error_signatures(
+    console_errors: list[str],
+    http_errors: list[dict[str, Any]],
+    target_url: str,
+) -> list[str]:
+    """Extract normalized signatures for first-party errors observed passively on initial page load."""
+    fp_console, fp_http = _filter_first_party_errors(console_errors, http_errors, target_url)
+    sigs: list[str] = []
+    seen: set[str] = set()
+    for err in fp_http:
+        status = int(err.get("status", 0))
+        if status >= 500:
+            sig = f"http_500:{err.get('url', '')}"
+            if sig not in seen:
+                seen.add(sig)
+                sigs.append(sig)
+    for err in fp_console:
+        if _is_uncaught_js_error(err):
+            sig = f"console_error:{_normalize_console_error_for_signature(err)}"
+            if sig not in seen:
+                seen.add(sig)
+                sigs.append(sig)
+    return sigs
+
+
+def _exclude_baseline_errors(
+    console_errors: list[str],
+    http_errors: list[dict[str, Any]],
+    baseline_sigs: set[str],
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Remove passive Step-0 baseline errors so interactive steps only surface NEW failures."""
+    if not baseline_sigs:
+        return list(console_errors), list(http_errors)
+    filtered_console = [
+        err
+        for err in console_errors
+        if f"console_error:{_normalize_console_error_for_signature(err)}" not in baseline_sigs
+    ]
+    filtered_http = [
+        err
+        for err in http_errors
+        if f"http_500:{err.get('url', '')}" not in baseline_sigs
+    ]
+    return filtered_console, filtered_http
+
+
 def _should_auto_flag_load_bug(state: AgentState) -> bool:
     # In White-Box mode with a specific functional goal, let Explorer decide whether a load error
     # is relevant instead of hijacking the single-bug patch flow before Step 1.
@@ -137,6 +187,7 @@ def _detect_severe_post_action_bug(
     http_errors: list[dict[str, Any]],
     existing_signatures: set[str],
     target_url: str = "",
+    trigger: str = "interaction",
 ) -> dict[str, Any] | None:
     fp_console, fp_http = _filter_first_party_errors(console_errors, http_errors, target_url)
 
@@ -155,6 +206,7 @@ def _detect_severe_post_action_bug(
                     f"Body snippet: {first.get('body_snippet', '')[:200]}"
                 ),
                 "signature": sig,
+                "trigger": trigger,
                 "console_errors": fp_console,
                 "http_errors": fp_http,
             }
@@ -170,6 +222,7 @@ def _detect_severe_post_action_bug(
                 "category": "console_error",
                 "summary": f"Action '{action_desc}' triggered uncaught browser error: {first_err}",
                 "signature": sig,
+                "trigger": trigger,
                 "console_errors": fp_console,
                 "http_errors": fp_http,
             }
@@ -187,7 +240,12 @@ def _build_explorer_user_prompt(
     pending_http_errors: list[dict[str, Any]],
 ) -> str:
     verified = [
-        {"title": f["title"], "category": f["category"], "summary": f["summary"]}
+        {
+            "title": f["title"],
+            "category": f["category"],
+            "trigger": (f.get("evidence") or {}).get("trigger", "interaction"),
+            "summary": f["summary"],
+        }
         for f in state["findings"]
         if f["status"] == "repro_verified"
     ]
@@ -209,12 +267,32 @@ def _build_explorer_user_prompt(
         sections.append(f"Already Verified Findings (DO NOT re-report):\n{json.dumps(verified, indent=2)}")
     if discarded:
         sections.append(f"Previously Discarded Hypotheses:\n{json.dumps(discarded, indent=2)}")
+
+    # Surface the immediately preceding interactive step's Expectation vs. Actual Diff prominently
     if recent_actions:
+        last = recent_actions[-1]
+        if int(last.get("step", 0)) >= 1 and (last.get("expected_outcome") or last.get("observed_diff")):
+            verify_lines = [
+                f"- Action: {last.get('action')} {last.get('target') or ''}".strip(),
+            ]
+            if last.get("value") is not None:
+                verify_lines.append(f"- Value: {last.get('value')!r}")
+            if last.get("expected_outcome"):
+                verify_lines.append(f"- Your Expected Outcome: {last.get('expected_outcome')}")
+            if last.get("observed_diff"):
+                verify_lines.append(f"- Observed Diff: {last.get('observed_diff')}")
+            if last.get("error"):
+                verify_lines.append(f"- Error: {last.get('error')}")
+            sections.append(
+                "Last Step Verification (Expectation vs. Actual — check for mismatches first!):\n"
+                + "\n".join(verify_lines)
+            )
         sections.append(f"Recent Action History:\n{json.dumps(recent_actions, indent=2)}")
+
     if pending_console_errors:
-        sections.append(f"New Console/Page Errors:\n{json.dumps(pending_console_errors, indent=2)}")
+        sections.append(f"New Interactive Console/Page Errors:\n{json.dumps(pending_console_errors, indent=2)}")
     if pending_http_errors:
-        sections.append(f"New HTTP 4xx/5xx Errors:\n{json.dumps(pending_http_errors, indent=2)}")
+        sections.append(f"New Interactive HTTP 4xx/5xx Errors:\n{json.dumps(pending_http_errors, indent=2)}")
     sections.append(f"Current ARIA Snapshot (truncated <= 4000 chars):\n```yaml\n{aria_snapshot}\n```")
     return "\n\n".join(sections)
 
@@ -237,6 +315,7 @@ def make_explorer_node(ctx: RunContext):
 
         visited_urls = list(state["visited_urls"])
         action_history = list(state["action_history"])
+        baseline_error_sigs = list(state.get("baseline_error_signatures") or [])
         existing_sigs = _finding_signatures(state["findings"])
 
         # Initial navigation on first entry
@@ -297,6 +376,11 @@ def make_explorer_node(ctx: RunContext):
                     "error": bot_block,
                 }
 
+            # Record baseline on-load error signatures so interactive steps only report NEW regressions
+            baseline_error_sigs = _collect_baseline_error_signatures(
+                obs.console_errors, obs.http_errors, state["target_url"]
+            )
+
             load_bug = (
                 _detect_severe_post_action_bug(
                     action_desc=f"navigate {state['target_url']}",
@@ -304,6 +388,7 @@ def make_explorer_node(ctx: RunContext):
                     http_errors=obs.http_errors,
                     existing_signatures=existing_sigs,
                     target_url=state["target_url"],
+                    trigger="page_load",
                 )
                 if _should_auto_flag_load_bug(state)
                 else None
@@ -344,6 +429,7 @@ def make_explorer_node(ctx: RunContext):
                 return {
                     "visited_urls": visited_urls,
                     "action_history": action_history,
+                    "baseline_error_signatures": baseline_error_sigs,
                     "suspected_bug": load_bug,
                     "repro_attempts": 0,
                     "repro_feedback": None,
@@ -351,16 +437,20 @@ def make_explorer_node(ctx: RunContext):
         else:
             obs = await ctx.driver.observe(include_screenshot=False)
 
+        baseline_sig_set = set(baseline_error_sigs)
         fp_obs_console, fp_obs_http = _filter_first_party_errors(
             obs.console_errors, obs.http_errors, state["target_url"]
+        )
+        new_obs_console, new_obs_http = _exclude_baseline_errors(
+            fp_obs_console, fp_obs_http, baseline_sig_set
         )
         user_prompt = _build_explorer_user_prompt(
             state=state,
             current_url=obs.url,
             page_title=obs.title,
             aria_snapshot=obs.aria_snapshot,
-            pending_console_errors=fp_obs_console,
-            pending_http_errors=fp_obs_http,
+            pending_console_errors=new_obs_console,
+            pending_http_errors=new_obs_http,
         )
 
         try:
@@ -397,6 +487,7 @@ def make_explorer_node(ctx: RunContext):
             }
 
         thought = str(decision.get("thought") or "")
+        expected_outcome = str(decision.get("expected_outcome") or "").strip()
         action = str(decision.get("action") or "done").strip().lower()
         role = decision.get("role")
         name = decision.get("name")
@@ -410,7 +501,7 @@ def make_explorer_node(ctx: RunContext):
             "total_cost_usd": ctx.llm.tracker.total_cost_usd,
         }
 
-        # Check if LLM flagged a suspected bug from current observation
+        # Check if LLM flagged a suspected bug from current observation / Last Step Verification
         if isinstance(raw_suspect, dict) and raw_suspect.get("title"):
             category = str(raw_suspect.get("category") or "logic_bug")
             title = str(raw_suspect.get("title"))
@@ -418,14 +509,18 @@ def make_explorer_node(ctx: RunContext):
             if sig not in existing_sigs:
                 shot_path = ctx.screenshot_dir / f"step_{next_step}_suspect.jpg"
                 shot_b64 = await ctx.driver.save_screenshot(shot_path)
+                last_action = action_history[-1] if action_history else {}
                 suspect_bug = {
                     "title": title,
                     "severity": str(raw_suspect.get("severity") or "medium"),
                     "category": category,
                     "summary": str(raw_suspect.get("summary") or thought),
                     "signature": sig,
-                    "console_errors": obs.console_errors,
-                    "http_errors": obs.http_errors,
+                    "trigger": "interaction",
+                    "expected_outcome": last_action.get("expected_outcome") or None,
+                    "observed_diff": last_action.get("observed_diff") or None,
+                    "console_errors": new_obs_console,
+                    "http_errors": new_obs_http,
                     "screenshot_path": str(shot_path),
                 }
                 await ctx.events.emit(
@@ -457,6 +552,7 @@ def make_explorer_node(ctx: RunContext):
                     "step_count": next_step,
                     "visited_urls": visited_urls,
                     "action_history": action_history,
+                    "baseline_error_signatures": baseline_error_sigs,
                     "suspected_bug": suspect_bug,
                     "repro_attempts": 0,
                     "repro_feedback": None,
@@ -476,6 +572,35 @@ def make_explorer_node(ctx: RunContext):
         if action_result.url_after and action_result.url_after not in visited_urls:
             visited_urls.append(action_result.url_after)
 
+        # Compute Before -> After observed diff for the Hypothesis-Diff feedback loop
+        observed_diff = ""
+        if action_result.action != "done":
+            try:
+                after_aria = await ctx.driver.get_aria_snapshot()
+                after_title = await ctx.driver.page.title()
+            except Exception:
+                after_aria = ""
+                after_title = ""
+            aria_diff = compute_aria_diff(obs.aria_snapshot, after_aria) if after_aria else None
+            observed_diff = format_observed_diff(
+                url_before=action_result.url_before or obs.url,
+                url_after=action_result.url_after,
+                title_before=obs.title,
+                title_after=after_title,
+                aria_diff=aria_diff,
+                network_events=action_result.network_events,
+                target_url=state["target_url"],
+                error=action_result.error,
+            )
+
+        # Exclude Step-0 passive baseline errors so interactive steps only surface NEW failures
+        fp_step_console, fp_step_http = _filter_first_party_errors(
+            action_result.console_errors, action_result.http_errors, state["target_url"]
+        )
+        new_step_console, new_step_http = _exclude_baseline_errors(
+            fp_step_console, fp_step_http, baseline_sig_set
+        )
+
         record = ActionRecord(
             step=next_step,
             action=action_result.action,
@@ -483,10 +608,14 @@ def make_explorer_node(ctx: RunContext):
             value=action_result.value,
             url_after=action_result.url_after,
             error=action_result.error,
-            console_errors=action_result.console_errors,
-            http_errors=action_result.http_errors,
+            console_errors=new_step_console,
+            http_errors=new_step_http,
             thought=thought,
         )
+        if expected_outcome:
+            record["expected_outcome"] = expected_outcome
+        if observed_diff:
+            record["observed_diff"] = observed_diff
         action_history.append(record)
 
         await ctx.events.emit(
@@ -497,6 +626,8 @@ def make_explorer_node(ctx: RunContext):
                 "step": next_step,
                 "max_steps": state["max_steps"],
                 "thought": thought,
+                "expected_outcome": expected_outcome or None,
+                "observed_diff": observed_diff or None,
                 "action": record["action"],
                 "target": record["target"],
                 "value": record["value"],
@@ -525,23 +656,29 @@ def make_explorer_node(ctx: RunContext):
                 **totals,
             )
 
-        # Auto-detect severe post-action bugs (first-party HTTP 5xx or uncaught JS error) to save an LLM turn
+        # Auto-detect severe post-action bugs (NEW first-party HTTP 5xx or uncaught JS error)
         auto_bug = _detect_severe_post_action_bug(
             action_desc=f"{record['action']} {record['target']}".strip(),
-            console_errors=action_result.console_errors,
-            http_errors=action_result.http_errors,
-            existing_signatures=existing_sigs,
+            console_errors=new_step_console,
+            http_errors=new_step_http,
+            existing_signatures=existing_sigs | baseline_sig_set,
             target_url=state["target_url"],
+            trigger="interaction",
         )
         if auto_bug is not None:
             shot_path = ctx.screenshot_dir / f"step_{next_step}_auto_bug.jpg"
             await ctx.driver.save_screenshot(shot_path)
             auto_bug["screenshot_path"] = str(shot_path)
+            if expected_outcome:
+                auto_bug["expected_outcome"] = expected_outcome
+            if observed_diff:
+                auto_bug["observed_diff"] = observed_diff
 
         return {
             "step_count": next_step,
             "visited_urls": visited_urls,
             "action_history": action_history,
+            "baseline_error_signatures": baseline_error_sigs,
             "suspected_bug": auto_bug,
             "repro_attempts": 0,
             "repro_feedback": None,

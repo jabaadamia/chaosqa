@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 from backend.app.agent.nodes.explorer import (
+    _build_explorer_user_prompt,
+    _collect_baseline_error_signatures,
     _detect_severe_post_action_bug,
+    _exclude_baseline_errors,
     _finding_signatures,
     _should_auto_flag_load_bug,
 )
-from backend.app.agent.state import initial_agent_state
+from backend.app.agent.state import ActionRecord, initial_agent_state
 from backend.app.browser.driver import (
     BrowserDriver,
+    compute_aria_diff,
     detect_bot_challenge,
     extract_source_url_from_error,
     format_navigation_error,
+    format_observed_diff,
     is_same_site_url,
     summarize_action_error,
 )
@@ -294,3 +299,101 @@ def test_should_auto_flag_load_bug_respects_whitebox_goal_focus() -> None:
         goal="Check page load for uncaught console errors",
     )
     assert _should_auto_flag_load_bug(wb_console_goal) is True
+
+
+def test_compute_aria_diff_and_format_observed_diff() -> None:
+    before = '# Scroll Position: y=0px / 1000px (0%)\n- link "geo"\n- heading "მთავარი"'
+    after_same = '# Scroll Position: y=0px / 1000px (0%)\n- link "geo"\n- heading "მთავარი"'
+    no_change = compute_aria_diff(before, after_same)
+    assert no_change["changed"] is False
+    assert no_change["added_count"] == 0
+    assert no_change["removed_count"] == 0
+
+    dead_btn_summary = format_observed_diff(
+        url_before="https://shop.example.com/cart",
+        url_after="https://shop.example.com/cart",
+        aria_diff=no_change,
+        network_events=[{"method": "POST", "url": "https://analytics.google.com/g/collect", "status": 204}],
+        target_url="https://shop.example.com",
+    )
+    assert "URL unchanged" in dead_btn_summary
+    assert "Same-site network: 0 requests" in dead_btn_summary
+    assert "NO VISIBLE CHANGE" in dead_btn_summary
+
+    after_nav = '- link "geo"\n- heading "Home"'
+    nav_diff = compute_aria_diff(before, after_nav)
+    assert nav_diff["changed"] is True
+    assert nav_diff["added_count"] == 1
+    assert nav_diff["removed_count"] == 1
+
+    route_summary = format_observed_diff(
+        url_before="https://www.kiu.edu.ge/geo",
+        url_after="https://www.kiu.edu.ge/eng//geo",
+        aria_diff=nav_diff,
+        network_events=[{"method": "GET", "url": "https://www.kiu.edu.ge/eng//geo", "status": 200}],
+        target_url="https://www.kiu.edu.ge/",
+    )
+    assert "https://www.kiu.edu.ge/geo -> https://www.kiu.edu.ge/eng//geo" in route_summary
+    assert "GET /eng//geo -> 200" in route_summary
+    assert '+1/-1 lines' in route_summary
+
+
+def test_baseline_error_filtering_and_last_step_verification_prompt() -> None:
+    baseline = _collect_baseline_error_signatures(
+        console_errors=[
+            "TypeError: Cannot read properties of null (reading 'setAttribute') (https://www.kiu.edu.ge/:914:45)",
+            "TypeError: fbq failed (https://connect.facebook.net/fbevents.js:10)",
+        ],
+        http_errors=[
+            {"status": 500, "method": "GET", "url": "https://www.kiu.edu.ge/api/ping"},
+            {"status": 500, "method": "GET", "url": "https://tracker.thirdparty.io/hit"},
+        ],
+        target_url="https://www.kiu.edu.ge/",
+    )
+    assert len(baseline) == 2
+
+    # Interactive step emits the same recurring baseline error PLUS one brand-new error
+    new_console, new_http = _exclude_baseline_errors(
+        console_errors=[
+            "TypeError: Cannot read properties of null (reading 'setAttribute') (https://www.kiu.edu.ge/eng/about:691:45)",
+            "ReferenceError: submitForm is not defined (https://www.kiu.edu.ge/eng/contact:12:4)",
+        ],
+        http_errors=[
+            {"status": 500, "method": "GET", "url": "https://www.kiu.edu.ge/api/ping"},
+            {"status": 500, "method": "POST", "url": "https://www.kiu.edu.ge/api/contact"},
+        ],
+        baseline_sigs=set(baseline),
+    )
+    assert len(new_console) == 1
+    assert "submitForm is not defined" in new_console[0]
+    assert len(new_http) == 1
+    assert new_http[0]["url"].endswith("/api/contact")
+
+    state = initial_agent_state(run_id="r4", target_url="https://www.kiu.edu.ge/")
+    state["step_count"] = 2
+    state["action_history"] = [
+        ActionRecord(
+            step=2,
+            action="click",
+            target="link:eng",
+            value=None,
+            url_after="https://www.kiu.edu.ge/eng//geo",
+            error=None,
+            console_errors=[],
+            http_errors=[],
+            thought="Switch language to English.",
+            expected_outcome="Page switches cleanly to English at /eng",
+            observed_diff="URL changed: https://www.kiu.edu.ge/geo -> https://www.kiu.edu.ge/eng//geo | Same-site network (1): GET /eng//geo -> 200",
+        )
+    ]
+    prompt = _build_explorer_user_prompt(
+        state=state,
+        current_url="https://www.kiu.edu.ge/eng//geo",
+        page_title="KIU",
+        aria_snapshot='- link "geo"',
+        pending_console_errors=[],
+        pending_http_errors=[],
+    )
+    assert "Last Step Verification (Expectation vs. Actual" in prompt
+    assert "Your Expected Outcome: Page switches cleanly to English at /eng" in prompt
+    assert "/geo -> https://www.kiu.edu.ge/eng//geo" in prompt

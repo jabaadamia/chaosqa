@@ -15,6 +15,8 @@ class ActionRecord(TypedDict):
     console_errors: list[str]
     http_errors: list[dict[str, Any]]  # {"status": int, "method": str, "url": str, "body_snippet": str}
     thought: NotRequired[str]
+    expected_outcome: NotRequired[str]
+    observed_diff: NotRequired[str]
 
 
 class Finding(TypedDict):
@@ -46,6 +48,7 @@ class AgentState(TypedDict):
     max_cost_usd: float
     visited_urls: list[str]
     action_history: list[ActionRecord]
+    baseline_error_signatures: NotRequired[list[str]]
     suspected_bug: dict[str, Any] | None
     findings: list[Finding]
     active_finding_id: str | None
@@ -84,6 +87,7 @@ def initial_agent_state(
         max_cost_usd=max_cost_usd,
         visited_urls=[],
         action_history=[],
+        baseline_error_signatures=[],
         suspected_bug=None,
         findings=[],
         active_finding_id=None,

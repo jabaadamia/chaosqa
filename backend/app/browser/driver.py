@@ -328,6 +328,120 @@ def summarize_action_error(raw_error: str) -> str:
     return first_line[:280]
 
 
+def compute_aria_diff(
+    before_aria: str,
+    after_aria: str,
+    *,
+    max_lines: int = 6,
+) -> dict[str, Any]:
+    """Compute a compact structural diff between before/after ARIA snapshots."""
+    def _meaningful_lines(text: str) -> list[str]:
+        out: list[str] = []
+        for raw in (text or "").splitlines():
+            line = raw.strip()
+            if not line or line.startswith(("# Scroll Position:", "... [")):
+                continue
+            out.append(line)
+        return out
+
+    before_lines = _meaningful_lines(before_aria)
+    after_lines = _meaningful_lines(after_aria)
+
+    before_counts: dict[str, int] = {}
+    for line in before_lines:
+        before_counts[line] = before_counts.get(line, 0) + 1
+
+    after_counts: dict[str, int] = {}
+    for line in after_lines:
+        after_counts[line] = after_counts.get(line, 0) + 1
+
+    added: list[str] = []
+    seen_added = dict(before_counts)
+    for line in after_lines:
+        if seen_added.get(line, 0) > 0:
+            seen_added[line] -= 1
+        else:
+            added.append(line[:110])
+
+    removed: list[str] = []
+    seen_removed = dict(after_counts)
+    for line in before_lines:
+        if seen_removed.get(line, 0) > 0:
+            seen_removed[line] -= 1
+        else:
+            removed.append(line[:110])
+
+    return {
+        "changed": bool(added or removed),
+        "added_count": len(added),
+        "removed_count": len(removed),
+        "added_sample": added[:max_lines],
+        "removed_sample": removed[:max_lines],
+    }
+
+
+def format_observed_diff(
+    *,
+    url_before: str,
+    url_after: str,
+    title_before: str = "",
+    title_after: str = "",
+    aria_diff: dict[str, Any] | None = None,
+    network_events: list[dict[str, Any]] | None = None,
+    target_url: str = "",
+    error: str | None = None,
+) -> str:
+    """Format a concise Before -> After summary for Explorer's hypothesis verification."""
+    parts: list[str] = []
+
+    if error:
+        parts.append(f"Action failed: {error}")
+
+    if url_before and url_after:
+        if url_before != url_after:
+            parts.append(f"URL changed: {url_before} -> {url_after}")
+        else:
+            parts.append(f"URL unchanged ({url_after})")
+
+    if title_before and title_after and title_before != title_after:
+        parts.append(f"Title changed: {title_before!r} -> {title_after!r}")
+
+    same_site_net: list[str] = []
+    for ev in network_events or []:
+        ev_url = str(ev.get("url") or "")
+        if target_url and not is_same_site_url(ev_url, target_url):
+            continue
+        parsed = urlparse(ev_url)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        same_site_net.append(f"{ev.get('method', 'GET')} {path[:70]} -> {ev.get('status')}")
+
+    if same_site_net:
+        shown = ", ".join(same_site_net[:5])
+        extra = f" (+{len(same_site_net) - 5} more)" if len(same_site_net) > 5 else ""
+        parts.append(f"Same-site network ({len(same_site_net)}): {shown}{extra}")
+    else:
+        parts.append("Same-site network: 0 requests")
+
+    if aria_diff is not None:
+        if not aria_diff.get("changed"):
+            parts.append("DOM/ARIA: NO VISIBLE CHANGE")
+        else:
+            add_n = int(aria_diff.get("added_count") or 0)
+            rem_n = int(aria_diff.get("removed_count") or 0)
+            add_sample = aria_diff.get("added_sample") or []
+            rem_sample = aria_diff.get("removed_sample") or []
+            dom_bits = [f"+{add_n}/-{rem_n} lines"]
+            if add_sample:
+                dom_bits.append("added: " + "; ".join(add_sample[:3]))
+            if rem_sample:
+                dom_bits.append("removed: " + "; ".join(rem_sample[:2]))
+            parts.append("DOM/ARIA: " + " | ".join(dom_bits))
+
+    return " | ".join(parts)[:700]
+
+
 _BOT_CHALLENGE_TITLES: tuple[str, ...] = (
     "just a moment...",
     "attention required! | cloudflare",
@@ -422,9 +536,11 @@ class ActionResult:
     target: str
     value: str | None
     url_after: str
+    url_before: str = ""
     error: str | None = None
     console_errors: list[str] = field(default_factory=list)
     http_errors: list[dict[str, Any]] = field(default_factory=list)
+    network_events: list[dict[str, Any]] = field(default_factory=list)
     screenshot_b64: str | None = None
 
 
@@ -451,6 +567,7 @@ class BrowserDriver:
 
         self._console_errors: list[str] = []
         self._http_errors: list[dict[str, Any]] = []
+        self._network_events: list[dict[str, Any]] = []
         self._pending_tasks: set[asyncio.Task[Any]] = set()
 
     @property
@@ -539,6 +656,16 @@ class BrowserDriver:
         self._console_errors.append(formatted)
 
     def _on_response(self, response: Response) -> None:
+        res_type = getattr(response.request, "resource_type", "") or ""
+        if res_type in ("document", "xhr", "fetch") and len(self._network_events) < 25:
+            self._network_events.append(
+                {
+                    "status": response.status,
+                    "method": response.request.method,
+                    "url": response.url,
+                    "resource_type": res_type,
+                }
+            )
         if response.status < 400:
             return
         task = asyncio.create_task(self._record_http_error(response))
@@ -563,15 +690,24 @@ class BrowserDriver:
 
     async def drain_errors(self) -> tuple[list[str], list[dict[str, Any]]]:
         """Await pending HTTP error captures, return buffered errors, and clear step buffers."""
+        console_errors, http_errors, _ = await self.drain_step_telemetry()
+        return console_errors, http_errors
+
+    async def drain_step_telemetry(
+        self,
+    ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+        """Await pending HTTP error captures, return buffered errors + network events, and clear buffers."""
         if self._pending_tasks:
             done, _ = await asyncio.wait(list(self._pending_tasks), timeout=1.0)
             for t in done:
                 self._pending_tasks.discard(t)
         console_errors = list(self._console_errors)
         http_errors = list(self._http_errors)
+        network_events = list(self._network_events)
         self._console_errors.clear()
         self._http_errors.clear()
-        return console_errors, http_errors
+        self._network_events.clear()
+        return console_errors, http_errors, network_events
 
     async def _settle(self, networkidle_timeout_ms: int = 1000, extra_sleep: float = 0.2) -> None:
         try:
@@ -827,8 +963,9 @@ class BrowserDriver:
             else (f"{role}:{name}" if role and name else (name or role or value or ""))
         )
 
-        # Drain any stale errors before performing this action
-        await self.drain_errors()
+        # Drain any stale errors/network telemetry before performing this action
+        url_before = self.page.url
+        await self.drain_step_telemetry()
 
         if norm_action == "done":
             shot = await self.screenshot_b64() if include_screenshot else None
@@ -837,6 +974,7 @@ class BrowserDriver:
                 action="done",
                 target="",
                 value=None,
+                url_before=url_before,
                 url_after=self.page.url,
                 screenshot_b64=shot,
             )
@@ -927,7 +1065,7 @@ class BrowserDriver:
         except Exception as exc:
             error_msg = summarize_action_error(str(exc))
 
-        console_errors, http_errors = await self.drain_errors()
+        console_errors, http_errors, network_events = await self.drain_step_telemetry()
         shot: str | None = None
         if include_screenshot:
             try:
@@ -940,9 +1078,11 @@ class BrowserDriver:
             action=norm_action,
             target=target_desc,
             value=value,
+            url_before=url_before,
             url_after=self.page.url,
             error=error_msg,
             console_errors=console_errors,
             http_errors=http_errors,
+            network_events=network_events,
             screenshot_b64=shot,
         )

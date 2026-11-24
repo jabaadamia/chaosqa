@@ -114,6 +114,13 @@ export function renderFindingCard(finding, overrides) {
   const tone = (FINDING_STATUS[finding.status] || {}).tone || "neutral";
   const severity = String(finding.severity || "").toLowerCase();
   const sevDot = severity === "high" ? "#F85149" : severity === "medium" ? "#D29922" : "#8B949E";
+  const ev = finding.evidence && typeof finding.evidence === "object" ? finding.evidence : {};
+  const triggerLabel =
+    ev.trigger === "page_load"
+      ? "page load"
+      : ev.trigger === "interaction"
+        ? "interaction"
+        : "";
   const article = document.createElement("article");
   article.className = "finding-card";
   article.dataset.tone = tone;
@@ -124,6 +131,7 @@ export function renderFindingCard(finding, overrides) {
         ${findingBadge(finding.status)}
         ${severity ? `<span class="badge badge-outline"><span class="status-dot" style="width:6px;height:6px;background:${sevDot}"></span>${escapeHtml(severity)}</span>` : ""}
         ${finding.category ? `<span class="badge badge-outline">${escapeHtml(finding.category)}</span>` : ""}
+        ${triggerLabel ? `<span class="badge badge-outline">${escapeHtml(triggerLabel)}</span>` : ""}
         <span class="ml-auto font-mono text-[10.5px] text-ink-faint">${escapeHtml(finding.id)}</span>
       </div>
       <h3 class="mt-2.5 text-[14px] font-medium leading-snug text-ink">${escapeHtml(finding.title || "Untitled finding")}</h3>

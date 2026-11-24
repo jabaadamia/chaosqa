@@ -40,7 +40,10 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
    Examples:
    - HTTP 5xx bug: `assert not server_errors, f"Unexpected HTTP 5xx server error: {server_errors}"`
    - Uncaught JS error: `assert not page_errors, f"Uncaught JS pageerror: {page_errors}"`
+   - Broken navigation / malformed URL routing: parse `urllib.parse.urlparse(page.url)` and assert clean route invariants (e.g., `assert "//" not in parsed.path`, no conflicting/duplicated locale prefixes, or expected navigation status != 404).
+   - Broken interaction / silent no-op / failed state toggle: capture the relevant UI state before the action, trigger the action, wait for settle, and assert that the expected state transition occurred.
    - Business logic / invariant bug (e.g., invalid negative computed value, duplicate records, missing validation): extract the rendered value/count and assert the valid invariant (e.g., `assert total_val >= 0` or `assert len(matching_records) == 1`).
+   - NOTE: For `logic_bug` / routing / state-transition bugs on pages that also have unrelated pre-existing console errors, assert ONLY the specific logic/routing/state invariant (do NOT add an unrelated `assert not page_errors` that masks the real bug).
 8. Do NOT call hidden reset/admin endpoints inside the test script — assume a clean starting state."""
 
 
@@ -128,7 +131,12 @@ def make_reproducer_node(ctx: RunContext):
             "http_errors": list(suspected_bug.get("http_errors") or []),
             "screenshot_path": suspected_bug.get("screenshot_path"),
             "signature": suspected_bug.get("signature"),
+            "trigger": suspected_bug.get("trigger") or "interaction",
         }
+        if suspected_bug.get("expected_outcome"):
+            evidence["expected_outcome"] = suspected_bug["expected_outcome"]
+        if suspected_bug.get("observed_diff"):
+            evidence["observed_diff"] = suspected_bug["observed_diff"]
 
         # Enforce TARGET_URL contract so Milestone 3 Verifier can re-run the exact same script
         if "TARGET_URL" not in script_code:

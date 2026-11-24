@@ -235,7 +235,9 @@ async def test_blackbox_graph_repro_retry_and_sse_replay(
     assert len(findings) == 1
     assert findings[0]["status"] == "repro_verified"
     assert findings[0]["category"] == "http_500"
+    assert findings[0]["evidence"]["trigger"] == "interaction"
     assert "TARGET_URL" in (findings[0]["repro_script"] or "")
+    assert result["action_history"][0].get("observed_diff")
 
     # Assert lightweight checkpoint state (no base64 screenshots stored inside LangGraph state)
     checkpoint_tuple = checkpointer.get_tuple({"configurable": {"thread_id": thread_id}})
