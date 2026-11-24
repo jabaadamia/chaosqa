@@ -33,6 +33,7 @@ const els = {
   form: $("run-form"),
   healthDot: $("health-dot"),
   healthModel: $("health-model"),
+  brandHomeLinks: document.querySelectorAll("[data-brand-home]"),
   presetBtns: document.querySelectorAll("[data-preset]"),
   presetHint: $("preset-hint"),
   runIdLabel: $("run-id-label"),
@@ -510,6 +511,7 @@ async function syncRunFromRest(runId) {
           payload: {
             node: "explorer",
             step: rec.step,
+            thought: rec.thought,
             action: rec.action,
             target: rec.target,
             value: rec.value,
@@ -624,6 +626,19 @@ function showWorkspace({ pushUrl = true } = {}) {
   }
 }
 
+function resetToCleanDashboard() {
+  state.runId = null;
+  state.status = "idle";
+  state.mode = "whitebox";
+  els.goal.value = "";
+  setPreset("demo");
+  resetRunView();
+  showWorkspace({ pushUrl: false });
+  if (location.pathname !== "/" || location.hash) {
+    history.pushState(null, "", "/");
+  }
+}
+
 function showAnalytics({ pushUrl = true, preferredRunId = null } = {}) {
   els.workspaceView.classList.add("hidden");
   analytics.open(preferredRunId || state.runId);
@@ -662,6 +677,13 @@ els.goalChips.addEventListener("click", (e) => {
 
 els.historyBtn.addEventListener("click", () => showAnalytics());
 els.analyticsLivePill.addEventListener("click", () => showWorkspace());
+for (const link of els.brandHomeLinks) {
+  link.addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    resetToCleanDashboard();
+  });
+}
 window.addEventListener("popstate", () => {
   if (location.pathname === "/analytics" || location.pathname === "/history") {
     showAnalytics({ pushUrl: false });

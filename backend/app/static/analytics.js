@@ -255,6 +255,7 @@ export function createAnalyticsController({ onBackToWorkspace, onOpenRunInWorksp
               </span>
             </summary>
             <div class="px-3 pb-2.5 pt-1 pl-[42px] space-y-1.5 text-[11.5px] font-mono">
+              ${rec.thought ? `<p class="font-sans text-[12px] text-ink-muted leading-snug">${escapeHtml(rec.thought)}</p>` : ""}
               ${rec.url_after ? `<p class="text-ink-faint break-all">url: <span class="text-ink-muted">${escapeHtml(rec.url_after)}</span></p>` : ""}
               ${rec.error ? `<p class="text-[#F85149] break-all">error: ${escapeHtml(rec.error)}</p>` : ""}
               ${consoleErrs.length ? `<pre class="code-block rounded border border-line" style="max-height:110px;white-space:pre-wrap">${escapeHtml(consoleErrs.join("\n"))}</pre>` : ""}
