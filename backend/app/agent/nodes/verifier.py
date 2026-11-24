@@ -152,14 +152,20 @@ def make_verifier_node(ctx: RunContext):
                     "node": "verifier",
                     "step": state["step_count"],
                     "max_steps": state["max_steps"],
-                    "thought": "Verification failed; sending failure output back to Fixer for another attempt.",
+                    "thought": "Verification failed; sending previous diff and failure output back to Fixer for another attempt.",
                     "action": "verify_failed_retry",
                     "target": finding["title"],
                     "cost_usd": state["total_cost_usd"],
                 },
             )
+            prev_diff = (finding.get("patch_diff") or "")[:1500]
+            retry_feedback = (
+                f"Previous Patch Diff (Failed Verification):\n{prev_diff}\n\n{verify_output}"
+                if prev_diff
+                else verify_output
+            )
             return {
-                "patch_feedback": verify_output,
+                "patch_feedback": retry_feedback,
             }
 
         remove_worktree(repo_path, worktree_path)
@@ -167,6 +173,7 @@ def make_verifier_node(ctx: RunContext):
             **{
                 **finding,
                 "status": "repro_verified",
+                "patch_diff": None,
                 "verify_output": verify_output,
             }
         )

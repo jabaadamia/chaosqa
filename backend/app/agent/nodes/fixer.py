@@ -39,8 +39,9 @@ Your job:
 
 STRICT RULES:
 - Every `search` block MUST match the source file verbatim (exact indentation, quotes, and newlines).
-- Keep edits as small and targeted as possible. Do not rewrite entire files or reformat unrelated code.
-- If previous verification failed, read the feedback carefully and fix the issue."""
+- Inspect the full relevant file before editing; modify existing handlers, listeners, or routes in place rather than adding duplicate ones.
+- Fix the root cause on the authoritative layer (e.g., server-side validation or concurrency guards alongside client guards when appropriate) while keeping edits as small and targeted as possible. Do not rewrite entire files or reformat unrelated code.
+- If previous verification failed, read both the previous diff and failure feedback carefully and fix the root issue."""
 
 
 def _find_active_finding(state: AgentState) -> Finding | None:
@@ -75,7 +76,7 @@ def _build_fixer_prompt(
     ]
     if patch_feedback:
         sections.append(
-            f"Previous Patch Attempt Failed — Fix This Feedback:\n```\n{patch_feedback[-2000:]}\n```"
+            f"Previous Patch Attempt Failed — Fix This Feedback:\n```\n{patch_feedback[-3500:]}\n```"
         )
     file_blocks: list[str] = []
     for rel_path, content in relevant_files.items():

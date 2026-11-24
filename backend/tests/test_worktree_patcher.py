@@ -152,3 +152,21 @@ async def test_worktree_patch_red_to_green_and_clean_teardown(tmp_path: Path) ->
         text=True,
     ).stdout
     assert repo_status == ""
+
+
+def test_collect_relevant_files_includes_full_app_js_and_marks_truncation() -> None:
+    files = collect_relevant_files(
+        BUNDLED_DEMO_TARGET_DIR,
+        hint_text="Duplicate orders on rapid double-click of Place Order in static/app.js",
+    )
+    assert "static/app.js" in files
+    assert "placeOrderBtn.addEventListener" in files["static/app.js"]
+    assert "[TRUNCATED" not in files["static/app.js"]
+
+    truncated = collect_relevant_files(
+        BUNDLED_DEMO_TARGET_DIR,
+        hint_text="static/app.js",
+        max_chars_per_file=500,
+    )
+    assert "static/app.js" in truncated
+    assert "[TRUNCATED after 500 chars;" in truncated["static/app.js"]

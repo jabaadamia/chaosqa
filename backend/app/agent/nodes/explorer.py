@@ -20,7 +20,7 @@ Your job:
 3. Flag `suspect_bug` ONLY when you observe concrete, undeniable evidence of a real bug:
    - Unhandled HTTP 5xx server error
    - Uncaught JavaScript runtime error (TypeError, ReferenceError, etc.)
-   - Broken business logic or UI corruption (e.g., negative cart total, NaN, crashed layout)
+   - Broken business logic or UI corruption (e.g., invalid/negative computed totals or counts, duplicate records created from a single action, NaN/undefined rendered in UI, broken form validation, or crashed layout)
    Do NOT invent or speculate about bugs on healthy applications.
 4. NEVER re-report a bug that is already listed in "Already Verified Findings".
 5. Return `"action": "done"` when the user's goal has been satisfied (including after verifying the goal's bug) or when you have thoroughly tested the page and found no further bugs.
@@ -44,7 +44,7 @@ Important tips:
 - Use exact `role` and `name` strings as shown in the ARIA snapshot (e.g. `<input type="number">` has role `"spinbutton"`).
 - Note ARIA snapshot syntax: `- textbox "Search"` has accessible name `"Search"`, whereas `- textbox: "abc"` is an **unlabeled** textbox whose current *value* is `"abc"` — target unlabeled inputs with `"name": null`, NOT `"name": "abc"`.
 - After filling a search or form input, remember to submit it (via `"action": "press"` with `"value": "Enter"` or clicking the submit button) before evaluating results.
-- If you already see concrete bug evidence in the current snapshot or errors (such as a negative total like `-48.00`), set `suspect_bug` immediately and set `action` to `"done"` (or no-op) so the Reproducer verifies it right away.
+- If you already see concrete bug evidence in the current snapshot or errors (such as an impossible negative total, duplicate submission, HTTP 5xx, or uncaught JS exception), set `suspect_bug` immediately and set `action` to `"done"` (or no-op) so the Reproducer verifies it right away.
 - Use `"dblclick"` when testing rapid double-click / duplicate-submission behavior on a submit button.
 - If a previous action failed with a locator error, pick a different role/name directly from the ARIA snapshot."""
 
@@ -63,12 +63,21 @@ def _is_uncaught_js_error(msg: str) -> bool:
 
 def _finding_signatures(findings: list[Finding]) -> set[str]:
     sigs: set[str] = set()
+    discarded_counts: dict[str, int] = {}
     for f in findings:
-        if f["status"] == "repro_verified":
-            sig = (f.get("evidence") or {}).get("signature")
-            if sig:
-                sigs.add(str(sig))
-            sigs.add(f"{f['category']}:{f['title'].strip().lower()}")
+        keys = {f"{f['category']}:{f['title'].strip().lower()}"}
+        sig = (f.get("evidence") or {}).get("signature")
+        if sig:
+            keys.add(str(sig))
+
+        if f["status"] in ("repro_verified", "patching", "fix_verified", "approved", "rejected"):
+            sigs.update(keys)
+        elif f["status"] == "discarded":
+            for k in keys:
+                discarded_counts[k] = discarded_counts.get(k, 0) + 1
+                # Suppress signatures that failed reproduction twice so Explorer moves on
+                if discarded_counts[k] >= 2:
+                    sigs.add(k)
     return sigs
 
 
@@ -384,6 +393,7 @@ def make_explorer_node(ctx: RunContext):
             error=action_result.error,
             console_errors=action_result.console_errors,
             http_errors=action_result.http_errors,
+            thought=thought,
         )
         action_history.append(record)
 

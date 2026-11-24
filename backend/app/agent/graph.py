@@ -281,11 +281,11 @@ async def run_agent(
         return final_state
 
     except asyncio.CancelledError:
-        wt_str = final_state.get("worktree_path")
-        if wt_str:
+        wt_path = Path(final_state.get("worktree_path") or f"/tmp/chaosqa_wt_{run_id}")
+        if wt_path.exists():
             remove_worktree(
                 Path(final_state.get("repo_path") or settings.demo_target_repo_path),
-                Path(wt_str),
+                wt_path,
             )
         if db is not None:
             await db.update_run(
@@ -310,11 +310,11 @@ async def run_agent(
 
     except Exception as exc:
         logger.exception("Agent run %s failed unexpectedly", run_id)
-        wt_str = final_state.get("worktree_path")
-        if wt_str:
+        wt_path = Path(final_state.get("worktree_path") or f"/tmp/chaosqa_wt_{run_id}")
+        if wt_path.exists():
             remove_worktree(
                 Path(final_state.get("repo_path") or settings.demo_target_repo_path),
-                Path(wt_str),
+                wt_path,
             )
         if db is not None:
             await db.update_run(

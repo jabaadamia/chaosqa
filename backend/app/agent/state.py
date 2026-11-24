@@ -1,19 +1,20 @@
 from __future__ import annotations
 
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from backend.app.config import MAX_EXPLORE_STEPS, MAX_RUN_COST_USD
 
 
 class ActionRecord(TypedDict):
     step: int
-    action: str  # click | fill | press | select | navigate | done
+    action: str  # click | dblclick | fill | press | select | navigate | done
     target: str  # role locator, label, or URL
     value: str | None
     url_after: str
     error: str | None
     console_errors: list[str]
     http_errors: list[dict[str, Any]]  # {"status": int, "method": str, "url": str, "body_snippet": str}
+    thought: NotRequired[str]
 
 
 class Finding(TypedDict):

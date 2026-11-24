@@ -46,7 +46,7 @@ def collect_relevant_files(
     *,
     hint_text: str,
     max_files: int = 4,
-    max_chars_per_file: int = 12000,
+    max_chars_per_file: int = 30000,
 ) -> dict[str, str]:
     """Select the most relevant backend/frontend source files using route/error keyword matching."""
     root = repo_path.resolve()
@@ -82,7 +82,16 @@ def collect_relevant_files(
             elif token in content_lower:
                 score += 2
 
-        scored.append((score, rel, content[:max_chars_per_file]))
+        if len(content) > max_chars_per_file:
+            omitted = len(content) - max_chars_per_file
+            snippet = (
+                content[:max_chars_per_file]
+                + f"\n... [TRUNCATED after {max_chars_per_file} chars; {omitted} chars omitted]"
+            )
+        else:
+            snippet = content
+
+        scored.append((score, rel, snippet))
 
     scored.sort(key=lambda item: (-item[0], item[1]))
     return {rel: content for _, rel, content in scored[:max_files]}

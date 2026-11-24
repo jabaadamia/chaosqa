@@ -7,7 +7,7 @@ from typing import Any
 from backend.app.agent.context import RunContext
 from backend.app.agent.parsing import extract_python_code
 from backend.app.agent.state import AgentState, Finding
-from backend.app.browser.runner import run_repro_script
+from backend.app.browser.runner import is_managed_demo_target, run_repro_script
 from backend.app.llm import BudgetExceededError
 
 REPRODUCER_SYSTEM_PROMPT = """You are ChaosQA Reproducer, an expert QA automation engineer who converts bug traces into clean, deterministic, standalone Playwright pytest reproduction scripts.
@@ -24,20 +24,23 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
    - `page.on("pageerror", lambda err: page_errors.append(f"{err.name}: {err.message}"))`
    - `server_errors = []`
    - `page.on("response", lambda res: server_errors.append((res.status, res.url)) if res.status >= 500 else None)`
-6. Reproduce the exact bug using resilient Playwright locators (`get_by_role`, `get_by_label`, `get_by_placeholder`).
-   - CRITICAL Playwright API rule: `name=` in `get_by_role()`, `get_by_label()`, or `get_by_placeholder()` accepts ONLY a plain `str` or `re.compile(...)` (never pass a `lambda` or Python function as `name=`).
+6. Distill ONLY the minimal sequence of steps needed to reproduce the reported bug (omit unrelated earlier exploration steps and unrelated intermediate assertions) using resilient Playwright locators (`get_by_role`, `get_by_label`, `get_by_placeholder`) taken directly from the ARIA snapshot and action history.
+   - CRITICAL Playwright Python API rules:
+     * `name=` in `get_by_role()`, `get_by_label()`, or `get_by_placeholder()` accepts ONLY a plain `str` or `re.compile(...)` (never pass a `lambda` or Python function as `name=`).
+     * `playwright.sync_api.Page` has NO `wait_for_response()` or `wait_for_request()` method — ALWAYS use the context manager `with page.expect_response(...) as resp_info:` (or `page.wait_for_timeout(500)`).
+     * NEVER use ARIA role names (`term`, `definition`, `spinbutton`, `textbox`, `region`, `complementary`) as raw CSS or XPath tag names inside `page.locator(...)` / `locator("xpath=...")` — use `page.get_by_role(...)`, `page.get_by_label(...)`, or `page.get_by_text(...)` instead.
    - Note: `<input type="number">` has ARIA role `"spinbutton"` (or locate via `get_by_label(...)`).
-   - After triggering an async UI action (click/submit/change), ALWAYS wait explicitly for the async response (`with page.expect_response(lambda r: "/api/" in r.url): ...` or `page.wait_for_timeout(500)` after the action) before asserting. NEVER rely solely on `page.wait_for_load_state("networkidle")` after a click — in SPAs it can return immediately before `fetch()` completes!
-   - If you fill a number/text input whose update triggers on `change`, call `.blur()` after `.fill(...)` and wait for the async response/networkidle.
-   - For rapid double-submit / duplicate-order race bugs, trigger two rapid submissions (e.g., `locator.dblclick()` or two rapid clicks via `page.evaluate`) and wait for responses before asserting order count or remaining stock consistency.
+   - After triggering an async UI action (click/submit/change), ALWAYS wait explicitly for the resulting update before asserting — e.g., `with page.expect_response(...)` matching an actual URL/path observed in the trace, or `page.wait_for_timeout(500)` followed by reading the updated DOM. Do NOT hardcode `/api/` unless `/api/` actually appeared in the trace, and NEVER rely solely on `page.wait_for_load_state("networkidle")` after a click.
+   - If you fill a number/text input whose update triggers on `change`, call `.blur()` after `.fill(...)` and wait for the async update.
+   - For rapid double-submit / duplicate-submission race bugs, trigger two rapid submissions (e.g., `locator.dblclick()` or two rapid clicks), wait for responses to settle, and assert that only a single submission/record was created.
 7. Assert the EXPECTED HEALTHY BEHAVIOR so that:
    - On the buggy app, the test FAILS with a clear `AssertionError` (RED).
    - Once the bug is fixed, the exact same test PASSES (GREEN).
    Examples:
-   - HTTP 500 bug: `assert not server_errors, f"Unexpected HTTP 5xx server error: {server_errors}"`
+   - HTTP 5xx bug: `assert not server_errors, f"Unexpected HTTP 5xx server error: {server_errors}"`
    - Uncaught JS error: `assert not page_errors, f"Uncaught JS pageerror: {page_errors}"`
-   - Negative cart total / invalid quantity bug: parse the rendered total number and assert `total >= 0` (e.g., `assert not total_text.strip().startswith("-"), ...` AND parse numeric float `assert total_val >= 0`).
-8. Do NOT call `/reset` inside the test script — the test runner handles clean server state automatically."""
+   - Business logic / invariant bug (e.g., invalid negative computed value, duplicate records, missing validation): extract the rendered value/count and assert the valid invariant (e.g., `assert total_val >= 0` or `assert len(matching_records) == 1`).
+8. Do NOT call hidden reset/admin endpoints inside the test script — assume a clean starting state."""
 
 
 def _build_reproducer_prompt(
@@ -86,7 +89,7 @@ def make_reproducer_node(ctx: RunContext):
 
         finding_id = state.get("active_finding_id") or f"f_{uuid.uuid4().hex[:8]}"
         attempt = state.get("repro_attempts", 0) + 1
-        aria_excerpt = await ctx.driver.get_aria_snapshot(max_chars=2500)
+        aria_excerpt = await ctx.driver.get_aria_snapshot(max_chars=4000)
 
         prompt = _build_reproducer_prompt(
             state=state,
@@ -187,6 +190,17 @@ def make_reproducer_node(ctx: RunContext):
             reset_if_demo_target=True,
             demo_target_port=ctx.settings.demo_target_port,
         )
+        was_demo_reset = is_managed_demo_target(
+            state["target_url"],
+            ctx.settings.demo_target_port,
+        )
+
+        async def _resync_browser_if_needed() -> None:
+            if was_demo_reset and ctx.driver is not None:
+                try:
+                    await ctx.driver.goto(state["target_url"], include_screenshot=False)
+                except Exception:
+                    pass
 
         if outcome.classification == "repro_verified":
             finding = Finding(
@@ -207,6 +221,9 @@ def make_reproducer_node(ctx: RunContext):
                 await ctx.db.upsert_finding(ctx.run_id, dict(finding))
                 await ctx.db.update_run(ctx.run_id, **totals)
             await ctx.events.emit(ctx.run_id, "finding", dict(finding))
+            # If continuing exploration in Black-Box mode, resync browser DOM after /reset
+            if state["mode"] != "whitebox" and not state.get("stop_on_first_bug"):
+                await _resync_browser_if_needed()
             return {
                 "findings": findings,
                 "suspected_bug": None,
@@ -238,11 +255,15 @@ def make_reproducer_node(ctx: RunContext):
                 await ctx.db.upsert_finding(ctx.run_id, dict(investigating))
                 await ctx.db.update_run(ctx.run_id, **totals)
             await ctx.events.emit(ctx.run_id, "finding", dict(investigating))
+            retry_feedback = (
+                f"Previous Script (Attempt {attempt}):\n```python\n{script_code[:2500]}\n```\n\n"
+                f"Execution Error:\n{outcome.combined_output[-1800:]}"
+            )
             return {
                 "findings": findings,
                 "active_finding_id": finding_id,
                 "repro_attempts": attempt,
-                "repro_feedback": outcome.combined_output[-2000:],
+                "repro_feedback": retry_feedback,
                 **totals,
             }
 
@@ -265,6 +286,7 @@ def make_reproducer_node(ctx: RunContext):
             await ctx.db.upsert_finding(ctx.run_id, dict(discarded))
             await ctx.db.update_run(ctx.run_id, **totals)
         await ctx.events.emit(ctx.run_id, "finding", dict(discarded))
+        await _resync_browser_if_needed()
         return {
             "findings": findings,
             "suspected_bug": None,

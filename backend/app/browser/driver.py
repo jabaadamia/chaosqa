@@ -469,9 +469,10 @@ class BrowserDriver:
 
         # Fallback for unlabeled inputs where aria_snapshot shows `- textbox: "<current value>"`
         # and the LLM mistakenly passes the current value as `name`.
+        # Never blindly fall back to an unrelated labeled input (e.g., typing a removed cart
+        # quantity into the Promo code field) — require an exact current input_value() match.
         if clean_name and action in ("fill", "press"):
             fallback_roles = roles_to_try or ["textbox", "searchbox", "spinbutton"]
-            visible_inputs: list[Locator] = []
             for r in fallback_roles:
                 role_loc = self.page.get_by_role(r)  # type: ignore[arg-type]
                 try:
@@ -483,13 +484,11 @@ class BrowserDriver:
                     try:
                         if not await nth.is_visible():
                             continue
-                        visible_inputs.append(nth)
-                        if (await nth.input_value(timeout=500)).strip() == clean_name:
+                        current_val = (await nth.input_value(timeout=500)).strip()
+                        if current_val and current_val == clean_name:
                             return nth
                     except PlaywrightError:
                         continue
-            if len(visible_inputs) == 1:
-                return visible_inputs[0]
 
         return None
 
