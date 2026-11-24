@@ -405,13 +405,20 @@ def test_validate_repro_script_catches_broken_xpath_and_empty_expect_response() 
     err1 = _validate_repro_script("def test_repro():\n    pass\n")
     assert err1 is not None and "TARGET_URL" in err1
 
-    # ARIA role name used as raw XPath tag
+    # ARIA role name used as raw XPath or CSS tag in .locator(...)
     bad_xpath = (
         'BASE_URL = os.environ.get("TARGET_URL", "http://127.0.0.1:8081")\n'
         'total_def = total_term.locator("xpath=following-sibling::definition[1]")\n'
     )
     err2 = _validate_repro_script(bad_xpath)
     assert err2 is not None and "ARIA role name" in err2
+
+    bad_css = (
+        'BASE_URL = os.environ.get("TARGET_URL", "http://127.0.0.1:8081")\n'
+        'total_defs = page.locator("definition")\n'
+    )
+    err2b = _validate_repro_script(bad_css)
+    assert err2b is not None and "ARIA role name" in err2b
 
     # Empty `with page.expect_response(...): pass`
     bad_expect = (

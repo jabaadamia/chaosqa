@@ -72,8 +72,8 @@ def _build_reproducer_prompt(
     return "\n\n".join(sections)
 
 
-_XPATH_ARIA_ROLE_RE = re.compile(
-    r"xpath=[^\n\"']*?(?:::|/)(?:definition|term|spinbutton|textbox|searchbox|combobox|region|complementary|banner|navigation)\b",
+_ARIA_TAG_IN_LOCATOR_RE = re.compile(
+    r"""(?:\.locator\(\s*["']\s*(?:xpath=[^\n"']*?(?:::|/))?(?:definition|term|spinbutton|textbox|searchbox|combobox|region|complementary|banner|navigation)\b)""",
     re.IGNORECASE,
 )
 _EMPTY_EXPECT_RESPONSE_RE = re.compile(
@@ -88,11 +88,11 @@ def _validate_repro_script(script_code: str) -> str | None:
             "Generated script did not read TARGET_URL from os.environ. "
             "Define BASE_URL = os.environ.get('TARGET_URL', ...) and navigate to BASE_URL."
         )
-    if _XPATH_ARIA_ROLE_RE.search(script_code):
+    if _ARIA_TAG_IN_LOCATOR_RE.search(script_code):
         return (
             "Generated script used an ARIA role name (such as 'definition', 'term', or 'spinbutton') "
-            "as a raw XPath tag name. HTML uses real tags (dd/dt/input), not ARIA role names. "
-            "Use page.get_by_role(...), page.get_by_label(...), or page.get_by_text(...) instead."
+            "inside `.locator(...)` as a raw CSS or XPath tag name. HTML uses real tags (dd/dt/input), "
+            "not ARIA role names. Use page.get_by_role(...), page.get_by_label(...), or page.get_by_text(...) instead."
         )
     if _EMPTY_EXPECT_RESPONSE_RE.search(script_code):
         return (
