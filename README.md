@@ -2,8 +2,6 @@
 
 Autonomous QA and self-healing agent with deterministic Playwright verification.
 
-**Live Deployment (Azure Container Apps):** https://chaosqa.delightfulpebble-c6d35f7e.swedencentral.azurecontainerapps.io/
-
 Point ChaosQA at any web app URL (and optionally its Git repository):
 - **Mode 1 (Black-Box):** Drives headless Chromium via Playwright accessibility snapshots (`aria_snapshot()`), responsive viewport resizing (`mobile` / `tablet` / `desktop`), and deterministic DOM layout geometry checks; hunts for functional, UI/layout, console, and HTTP bugs; and proves each bug with a standalone Playwright reproduction test (**RED**).
 - **Mode 2 (White-Box):** Diagnoses root cause for the first verified bug, applies a minimal patch inside an isolated `git worktree`, launches the patched app on an ephemeral port, verifies **RED → GREEN** (both the new repro test and the existing `pytest` suite), and pauses at a LangGraph `interrupt()` gate for human diff approval and `.patch` export.
