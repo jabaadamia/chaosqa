@@ -581,7 +581,11 @@ def create_app(
                     ),
                 }
 
-            return EventSourceResponse(_historical_gen())
+            return EventSourceResponse(
+                _historical_gen(),
+                ping=15,
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
 
         async def _live_gen():
             async for event in events.subscribe(run_id):
@@ -593,7 +597,11 @@ def create_app(
                     "data": json.dumps(event),
                 }
 
-        return EventSourceResponse(_live_gen())
+        return EventSourceResponse(
+            _live_gen(),
+            ping=15,
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @application.get("/", include_in_schema=False)
     @application.get("/analytics", include_in_schema=False)
