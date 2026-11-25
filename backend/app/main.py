@@ -27,7 +27,7 @@ from backend.app.agent.graph import resume_agent_decision, run_agent
 from backend.app.agent.worktree import remove_worktree
 from backend.app.config import Settings, get_settings
 from backend.app.db import DatabaseManager
-from backend.app.llm import OpenRouterClient
+from backend.app.llm import LLMClient
 
 logger = logging.getLogger("chaosqa")
 
@@ -209,7 +209,7 @@ def stop_subprocess(proc: subprocess.Popen[bytes] | None) -> None:
 def create_app(
     settings: Settings | None = None,
     *,
-    llm_factory: Callable[[Settings], OpenRouterClient] | None = None,
+    llm_factory: Callable[[Settings], LLMClient] | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
 
@@ -319,7 +319,6 @@ def create_app(
             "demo_target_repo_initialized": repo_initialized,
             "llm_provider": cfg.resolved_llm_provider(),
             "llm_model": cfg.resolved_llm_model(),
-            "openrouter_model": cfg.openrouter_model,
             "strict_msgpack": os.environ.get("LANGGRAPH_STRICT_MSGPACK", "").lower() == "true",
         }
         code = status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE
@@ -347,7 +346,7 @@ def create_app(
         )
         events.create_channel(run_id)
 
-        factory: Callable[[Settings], OpenRouterClient] | None = getattr(
+        factory: Callable[[Settings], LLMClient] | None = getattr(
             application.state, "llm_factory", None
         )
         llm_client = factory(cfg) if factory is not None else None

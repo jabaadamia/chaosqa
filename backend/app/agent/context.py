@@ -8,7 +8,7 @@ from backend.app.agent.events import RunEventBus
 from backend.app.browser.driver import BrowserDriver
 from backend.app.config import Settings
 from backend.app.db import DatabaseManager
-from backend.app.llm import OpenRouterClient
+from backend.app.llm import LLMClient
 
 
 @dataclass
@@ -17,7 +17,7 @@ class RunContext:
 
     run_id: str
     driver: BrowserDriver | None
-    llm: OpenRouterClient | None
+    llm: LLMClient | None
     db: DatabaseManager | None
     events: RunEventBus
     settings: Settings

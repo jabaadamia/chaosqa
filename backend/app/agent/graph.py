@@ -21,7 +21,7 @@ from backend.app.browser.driver import BrowserDriver
 from backend.app.browser.runner import is_managed_demo_target, reset_demo_target
 from backend.app.config import Settings
 from backend.app.db import DatabaseManager
-from backend.app.llm import OpenRouterClient
+from backend.app.llm import LLMClient
 
 logger = logging.getLogger("chaosqa.graph")
 
@@ -170,7 +170,7 @@ async def run_agent(
     settings: Settings,
     events: RunEventBus,
     db: DatabaseManager | None = None,
-    llm_client: OpenRouterClient | None = None,
+    llm_client: LLMClient | None = None,
     mode: Literal["blackbox", "whitebox"] = "blackbox",
     repo_path: str | None = None,
     goal: str = "",
@@ -188,7 +188,7 @@ async def run_agent(
     effective_max_cost = max_cost_usd if max_cost_usd is not None else settings.max_run_cost_usd
 
     if llm_client is None:
-        llm = OpenRouterClient(settings)
+        llm = LLMClient(settings)
         llm.tracker.max_cost_usd = effective_max_cost
     else:
         llm = llm_client

@@ -19,7 +19,7 @@ from backend.app.agent.graph import RunContext, build_blackbox_graph, run_blackb
 from backend.app.agent.state import initial_agent_state
 from backend.app.browser.driver import BrowserDriver
 from backend.app.config import Settings
-from backend.app.llm import CostTracker, LLMResponse, OpenRouterClient
+from backend.app.llm import CostTracker, LLMClient, LLMResponse
 from backend.app.main import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +32,7 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-class ScriptedOpenRouterClient(OpenRouterClient):
+class ScriptedLLMClient(LLMClient):
     """Deterministic mocked LLM client returning queued scripted responses at $0."""
 
     def __init__(self, settings: Settings, responses: list[str], delay_seconds: float = 0.0) -> None:
@@ -67,12 +67,12 @@ class ScriptedOpenRouterClient(OpenRouterClient):
         call_cost = self.tracker.record_usage(200, 120, explicit_cost_usd=0.001)
         return LLMResponse(
             content=content,
-            model=model or self.settings.openrouter_model,
+            model=model or self.settings.azure_openai_model,
             prompt_tokens=200,
             completion_tokens=120,
             call_cost_usd=call_cost,
             total_cost_usd=self.tracker.total_cost_usd,
-            cost_source="openrouter",
+            cost_source="estimated",
             raw={},
         )
 
@@ -160,7 +160,8 @@ async def test_blackbox_graph_repro_retry_and_sse_replay(
     httpx.post(f"{base_url}/reset", timeout=5.0).raise_for_status()
 
     settings = Settings(
-        openrouter_api_key="test-key",
+        azure_openai_api_key="test-key",
+        azure_openai_base_url="https://test-foundry.services.ai.azure.com/openai/v1",
         demo_target_port=port,
         manage_demo_target=False,
     )
@@ -169,7 +170,7 @@ async def test_blackbox_graph_repro_retry_and_sse_replay(
     thread_id = "thread_tier2_mem"
     cancel_event = events.create_channel(run_id)
 
-    scripted_llm = ScriptedOpenRouterClient(
+    scripted_llm = ScriptedLLMClient(
         settings,
         responses=[
             # Explorer step 1: fill unknown promo code
@@ -284,16 +285,17 @@ async def test_blackbox_api_postgres_checkpoints_sse_and_stop(
 
     settings = Settings(
         database_url=db_url,
-        openrouter_api_key="test-key",
+        azure_openai_api_key="test-key",
+        azure_openai_base_url="https://test-foundry.services.ai.azure.com/openai/v1",
         demo_target_port=port,
         manage_demo_target=False,
     )
 
     call_mode = {"slow": False}
 
-    def llm_factory(cfg: Settings) -> OpenRouterClient:
+    def llm_factory(cfg: Settings) -> LLMClient:
         if call_mode["slow"]:
-            return ScriptedOpenRouterClient(
+            return ScriptedLLMClient(
                 cfg,
                 responses=[
                     json.dumps(
@@ -310,7 +312,7 @@ async def test_blackbox_api_postgres_checkpoints_sse_and_stop(
                 ],
                 delay_seconds=1.5,
             )
-        return ScriptedOpenRouterClient(
+        return ScriptedLLMClient(
             cfg,
             responses=[
                 json.dumps(
@@ -448,7 +450,8 @@ async def test_reproducer_retries_once_on_passed_no_bug(
     httpx.post(f"{base_url}/reset", timeout=5.0).raise_for_status()
 
     settings = Settings(
-        openrouter_api_key="test-key",
+        azure_openai_api_key="test-key",
+        azure_openai_base_url="https://test-foundry.services.ai.azure.com/openai/v1",
         demo_target_port=port,
         manage_demo_target=False,
     )
@@ -474,7 +477,7 @@ def test_repro_too_fast():
             browser.close()
 ```"""
 
-    scripted_llm = ScriptedOpenRouterClient(
+    scripted_llm = ScriptedLLMClient(
         settings,
         responses=[
             json.dumps(

@@ -78,11 +78,8 @@ def _live_settings(demo_port: int) -> Settings:
         demo_target_port=demo_port,
         manage_demo_target=False,
     )
-    provider = settings.resolved_llm_provider()
-    if provider == "gemini" and not settings.gemini_api_key:
-        pytest.skip("GEMINI_API_KEY is required for Tier 3 live_eval tests")
-    if provider == "openrouter" and not settings.openrouter_api_key:
-        pytest.skip("OPENROUTER_API_KEY (or GEMINI_API_KEY) is required for Tier 3 live_eval tests")
+    if not settings.azure_openai_api_key or not settings.azure_openai_base_url:
+        pytest.skip("AZURE_OPENAI_API_KEY and AZURE_OPENAI_BASE_URL are required for Tier 3 live_eval tests")
     return settings
 
 

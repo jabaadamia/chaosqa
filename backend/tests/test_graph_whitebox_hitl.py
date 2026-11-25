@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from backend.app.config import Settings
-from backend.app.llm import CostTracker, LLMResponse, OpenRouterClient
+from backend.app.llm import CostTracker, LLMClient, LLMResponse
 from backend.app.main import BUNDLED_DEMO_TARGET_DIR, create_app, init_demo_target_repo
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,7 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-class ScriptedWhiteBoxLLM(OpenRouterClient):
+class ScriptedWhiteBoxLLM(LLMClient):
     """Deterministic $0 LLM mock driving Explorer -> Reproducer -> Fixer (with retry) -> Verifier -> HITL."""
 
     def __init__(self, settings: Settings, responses: list[str]) -> None:
@@ -55,12 +55,12 @@ class ScriptedWhiteBoxLLM(OpenRouterClient):
         call_cost = self.tracker.record_usage(300, 180, explicit_cost_usd=0.0015)
         return LLMResponse(
             content=content,
-            model=model or self.settings.openrouter_model,
+            model=model or self.settings.azure_openai_model,
             prompt_tokens=300,
             completion_tokens=180,
             call_cost_usd=call_cost,
             total_cost_usd=self.tracker.total_cost_usd,
-            cost_source="openrouter",
+            cost_source="estimated",
             raw={},
         )
 
@@ -239,7 +239,8 @@ async def test_whitebox_hitl_approve_end_to_end_with_postgres(
     httpx.post(f"{base_url}/reset", timeout=5.0).raise_for_status()
     settings = Settings(
         database_url=db_url,
-        openrouter_api_key="test-key",
+        azure_openai_api_key="test-key",
+        azure_openai_base_url="https://test-foundry.services.ai.azure.com/openai/v1",
         demo_target_port=port,
         demo_target_repo_path=str(repo_dir),
         manage_demo_target=False,
@@ -336,7 +337,8 @@ async def test_whitebox_hitl_reject_cleans_up_worktree(
     httpx.post(f"{base_url}/reset", timeout=5.0).raise_for_status()
     settings = Settings(
         database_url=db_url,
-        openrouter_api_key="test-key",
+        azure_openai_api_key="test-key",
+        azure_openai_base_url="https://test-foundry.services.ai.azure.com/openai/v1",
         demo_target_port=port,
         demo_target_repo_path=str(repo_dir),
         manage_demo_target=False,

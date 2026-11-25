@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
+import re
 from typing import Any, Literal
 
 import httpx
@@ -36,7 +37,7 @@ class LLMResponse:
     completion_tokens: int
     call_cost_usd: float
     total_cost_usd: float
-    cost_source: Literal["openrouter", "estimated"]
+    cost_source: Literal["reported", "estimated"]
     raw: dict[str, Any]
 
 
@@ -99,13 +100,18 @@ def _resolve_azure_chat_url(base_url: str) -> str:
     return f"{trimmed}/openai/v1/chat/completions"
 
 
+_REASONING_TOKEN_RE = re.compile(r"(?:^|[-_./\s])(luna|sol|astra)(?:$|[-_./\s])")
+
+
 def _is_openai_reasoning_model(model_name: str) -> bool:
     lower = model_name.strip().lower()
-    return lower.startswith(("gpt-5", "o1", "o3", "o4"))
+    if lower.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):
+        return True
+    return bool(_REASONING_TOKEN_RE.search(lower))
 
 
-class OpenRouterClient:
-    """Plain httpx LLM client supporting Gemini, Azure AI Foundry, and OpenRouter with USD budget caps."""
+class LLMClient:
+    """Plain httpx Azure AI Foundry LLM client with token accounting and hard USD budget caps."""
 
     def __init__(
         self,
@@ -134,60 +140,29 @@ class OpenRouterClient:
         # Hard guard before spending any tokens
         self.tracker.check_budget()
 
-        provider = self.settings.resolved_llm_provider()
-        if provider == "gemini":
-            if not self.settings.gemini_api_key:
-                raise ValueError("GEMINI_API_KEY is not configured")
-            raw_model = model or self.settings.gemini_model
-            target_model = raw_model.removeprefix("google/")
-            url = f"{self.settings.gemini_base_url.rstrip('/')}/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {self.settings.gemini_api_key}",
-                "Content-Type": "application/json",
-            }
-            payload: dict[str, Any] = {
-                "model": target_model,
-                "messages": messages,
-                "temperature": temperature,
-            }
-        elif provider == "azure":
-            if not self.settings.azure_openai_api_key:
-                raise ValueError("AZURE_OPENAI_API_KEY is not configured")
-            if not self.settings.azure_openai_base_url:
-                raise ValueError("AZURE_OPENAI_BASE_URL is not configured")
-            target_model = model or self.settings.azure_openai_model
-            url = _resolve_azure_chat_url(self.settings.azure_openai_base_url)
-            headers = {
-                "api-key": self.settings.azure_openai_api_key,
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "model": target_model,
-                "messages": messages,
-            }
-            if not _is_openai_reasoning_model(target_model):
-                payload["temperature"] = temperature
-        else:
-            if not self.settings.openrouter_api_key:
-                raise ValueError("OPENROUTER_API_KEY is not configured")
-            target_model = model or self.settings.openrouter_model
-            url = f"{self.settings.openrouter_base_url.rstrip('/')}/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {self.settings.openrouter_api_key}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://chaosqa.local",
-                "X-Title": "ChaosQA",
-            }
-            payload = {
-                "model": target_model,
-                "messages": messages,
-                "temperature": temperature,
-                "usage": {"include": True},
-                "reasoning": {"effort": "low"},
-            }
+        if not self.settings.azure_openai_api_key:
+            raise ValueError("AZURE_OPENAI_API_KEY is not configured")
+        if not self.settings.azure_openai_base_url:
+            raise ValueError("AZURE_OPENAI_BASE_URL is not configured")
+
+        target_model = model or self.settings.azure_openai_model
+        url = _resolve_azure_chat_url(self.settings.azure_openai_base_url)
+        headers = {
+            "api-key": self.settings.azure_openai_api_key,
+            "Content-Type": "application/json",
+        }
+        payload: dict[str, Any] = {
+            "model": target_model,
+            "messages": messages,
+        }
+        is_reasoning = _is_openai_reasoning_model(target_model)
+        if not is_reasoning:
+            payload["temperature"] = temperature
+        elif self.settings.azure_reasoning_effort:
+            payload["reasoning_effort"] = self.settings.azure_reasoning_effort
 
         if max_tokens is not None:
-            if provider == "azure" and _is_openai_reasoning_model(target_model):
+            if is_reasoning:
                 payload["max_completion_tokens"] = max_tokens
             else:
                 payload["max_tokens"] = max_tokens
@@ -217,20 +192,13 @@ class OpenRouterClient:
             except Exception:
                 detail = response.text[:300]
 
-            is_transient = response.status_code in (429, 502, 503, 504) or (
-                response.status_code == 402 and "in-flight" in detail.lower()
-            )
+            is_transient = response.status_code in (429, 502, 503, 504)
             if is_transient and attempt + 1 < max_attempts:
                 await asyncio.sleep(2.0 * (attempt + 1))
                 continue
 
-            provider_label = {
-                "gemini": "Gemini API",
-                "azure": "Azure AI Foundry",
-                "openrouter": "OpenRouter",
-            }[provider]
             raise httpx.HTTPStatusError(
-                f"{provider_label} HTTP {response.status_code}: {detail or response.reason_phrase}",
+                f"Azure AI Foundry HTTP {response.status_code}: {detail or response.reason_phrase}",
                 request=response.request,
                 response=response,
             )
@@ -244,7 +212,7 @@ class OpenRouterClient:
         raw_cost = usage.get("cost")
         if raw_cost is not None:
             explicit_cost: float | None = float(raw_cost)
-            cost_source: Literal["openrouter", "estimated"] = "openrouter"
+            cost_source: Literal["reported", "estimated"] = "reported"
         else:
             explicit_cost = None
             cost_source = "estimated"
