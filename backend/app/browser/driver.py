@@ -25,9 +25,28 @@ ARIA_MAX_CHARS = 4000
 _TRUNCATION_SUFFIX = "\n... [aria_snapshot truncated]"
 _DATA_URI_RE = re.compile(r"data:[a-zA-Z0-9+/.-]+;base64,[A-Za-z0-9+/=]{40,}")
 _URL_RE = re.compile(r"https?://[^\s)'\"<>]+")
+_VIEWPORT_DIMS_RE = re.compile(r"^\s*(\d{3,4})\s*[x×,]\s*(\d{3,4})\s*$", re.IGNORECASE)
 _COMMON_SECOND_LEVEL_TLDS: frozenset[str] = frozenset(
     {"co", "com", "edu", "gov", "org", "net", "ac", "mil"}
 )
+VIEWPORT_PRESETS: dict[str, tuple[int, int]] = {
+    "mobile": (390, 844),
+    "tablet": (768, 1024),
+    "desktop": (1280, 800),
+}
+
+
+def parse_viewport_size(value: str | None) -> tuple[int, int]:
+    """Parse a viewport preset ('mobile'|'tablet'|'desktop') or 'WxH' string into clamped (width, height)."""
+    cleaned = (value or "mobile").strip().lower()
+    if cleaned in VIEWPORT_PRESETS:
+        return VIEWPORT_PRESETS[cleaned]
+    match = _VIEWPORT_DIMS_RE.match(cleaned)
+    if match:
+        width = max(320, min(1920, int(match.group(1))))
+        height = max(480, min(1200, int(match.group(2))))
+        return width, height
+    return VIEWPORT_PRESETS["mobile"]
 
 _VALID_ARIA_ROLES: frozenset[str] = frozenset(
     {
@@ -388,6 +407,7 @@ def format_observed_diff(
     title_after: str = "",
     aria_diff: dict[str, Any] | None = None,
     network_events: list[dict[str, Any]] | None = None,
+    layout_anomalies: list[str] | None = None,
     target_url: str = "",
     error: str | None = None,
 ) -> str:
@@ -405,6 +425,9 @@ def format_observed_diff(
 
     if title_before and title_after and title_before != title_after:
         parts.append(f"Title changed: {title_before!r} -> {title_after!r}")
+
+    if layout_anomalies:
+        parts.append("Layout anomalies: " + "; ".join(layout_anomalies[:3]))
 
     same_site_net: list[str] = []
     for ev in network_events or []:
@@ -524,8 +547,10 @@ class BrowserObservation:
     url: str
     title: str
     aria_snapshot: str
+    viewport: str = "1280x800"
     console_errors: list[str] = field(default_factory=list)
     http_errors: list[dict[str, Any]] = field(default_factory=list)
+    layout_anomalies: list[str] = field(default_factory=list)
     screenshot_b64: str | None = None
 
 
@@ -541,6 +566,7 @@ class ActionResult:
     console_errors: list[str] = field(default_factory=list)
     http_errors: list[dict[str, Any]] = field(default_factory=list)
     network_events: list[dict[str, Any]] = field(default_factory=list)
+    layout_anomalies: list[str] = field(default_factory=list)
     screenshot_b64: str | None = None
 
 
@@ -852,20 +878,144 @@ class BrowserDriver:
             max_chars=max_chars,
         )
 
+    async def _collect_layout_anomalies(self) -> list[str]:
+        """Detect unmistakable deterministic CSS geometry defects (horizontal overflow, clipped/overlapping controls)."""
+        try:
+            anomalies = await self.page.evaluate(
+                """() => {
+                    const out = [];
+                    const vw = window.innerWidth || 0;
+                    const vh = window.innerHeight || 0;
+                    if (!vw || !vh) return out;
+
+                    // 1. Horizontal page overflow (the #1 responsive layout break)
+                    const sw = Math.max(
+                        document.documentElement ? document.documentElement.scrollWidth : 0,
+                        document.body ? document.body.scrollWidth : 0
+                    );
+                    const overflow = Math.round(sw - vw);
+                    if (overflow > 8) {
+                        const offenders = [];
+                        for (const el of document.querySelectorAll('body *')) {
+                            if (offenders.length >= 2) break;
+                            const r = el.getBoundingClientRect();
+                            if (!r || r.width < 20 || r.height < 10) continue;
+                            if (r.right <= vw + 8) continue;
+                            const st = window.getComputedStyle(el);
+                            if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+                            // Skip elements nested inside an intentionally horizontally scrollable container
+                            let cur = el.parentElement;
+                            let inScrollContainer = false;
+                            while (cur && cur !== document.body) {
+                                const ox = window.getComputedStyle(cur).overflowX;
+                                if (ox === 'auto' || ox === 'scroll' || ox === 'hidden') {
+                                    inScrollContainer = true;
+                                    break;
+                                }
+                                cur = cur.parentElement;
+                            }
+                            if (inScrollContainer) continue;
+                            const tag = el.tagName.toLowerCase();
+                            const cls = typeof el.className === 'string'
+                                ? el.className.trim().split(/\\s+/).slice(0, 2).join('.')
+                                : '';
+                            offenders.push(`${tag}${cls ? '.' + cls : ''} (right=${Math.round(r.right)}px)`);
+                        }
+                        const detail = offenders.length ? ` [offenders: ${offenders.join(', ')}]` : '';
+                        out.push(`Horizontal page overflow at ${vw}x${vh}: scrollWidth=${sw}px exceeds viewport by +${overflow}px${detail}`);
+                    }
+
+                    // 2. Clipped off-screen or severely overlapping visible interactive controls
+                    const sel = 'a[href], button, input:not([type="hidden"]), select, [role="button"]';
+                    const boxes = [];
+                    for (const el of document.querySelectorAll(sel)) {
+                        if (boxes.length >= 60) break;
+                        const r = el.getBoundingClientRect();
+                        if (!r || r.width < 12 || r.height < 12) continue;
+                        if (r.bottom <= 0 || r.top >= vh) continue;
+                        const st = window.getComputedStyle(el);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+                        const label = (
+                            el.getAttribute('aria-label') ||
+                            (el.innerText || '').replace(/\\s+/g, ' ').trim() ||
+                            el.getAttribute('placeholder') ||
+                            el.tagName.toLowerCase()
+                        ).slice(0, 32);
+                        boxes.push({ el, r, label, z: st.zIndex });
+                    }
+
+                    const clipped = [];
+                    for (const b of boxes) {
+                        if (clipped.length >= 3) break;
+                        if (b.r.right > vw + 8 || b.r.left < -8) {
+                            let cur = b.el.parentElement;
+                            let clippedByScroll = false;
+                            while (cur && cur !== document.body) {
+                                const ox = window.getComputedStyle(cur).overflowX;
+                                if (ox === 'auto' || ox === 'scroll' || ox === 'hidden') {
+                                    clippedByScroll = true;
+                                    break;
+                                }
+                                cur = cur.parentElement;
+                            }
+                            if (!clippedByScroll) {
+                                clipped.push(`"${b.label}" (x=${Math.round(b.r.left)}..${Math.round(b.r.right)}px)`);
+                            }
+                        }
+                    }
+                    if (clipped.length) {
+                        out.push(`Interactive controls clipped outside ${vw}px viewport: ${clipped.join(', ')}`);
+                    }
+
+                    const overlaps = [];
+                    for (let i = 0; i < boxes.length && overlaps.length < 2; i++) {
+                        for (let j = i + 1; j < boxes.length && overlaps.length < 2; j++) {
+                            const a = boxes[i];
+                            const b = boxes[j];
+                            if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+                            if (a.z !== b.z) continue;
+                            const ix = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+                            const iy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+                            if (ix < 12 || iy < 12) continue;
+                            const interArea = ix * iy;
+                            const minArea = Math.min(a.r.width * a.r.height, b.r.width * b.r.height);
+                            if (minArea > 0 && interArea / minArea > 0.45) {
+                                overlaps.push(`"${a.label}" overlaps "${b.label}"`);
+                            }
+                        }
+                    }
+                    if (overlaps.length) {
+                        out.push(`Overlapping interactive controls at ${vw}x${vh}: ${overlaps.join('; ')}`);
+                    }
+
+                    return out;
+                }"""
+            )
+            if isinstance(anomalies, list):
+                return [str(item) for item in anomalies if item]
+        except PlaywrightError:
+            pass
+        return []
+
     async def observe(self, *, include_screenshot: bool = False) -> BrowserObservation:
         aria = await self.get_aria_snapshot()
         try:
             title = await self.page.title()
         except PlaywrightError:
             title = ""
+        vp = self.page.viewport_size or {"width": self.viewport_width, "height": self.viewport_height}
+        vp_str = f"{vp.get('width', self.viewport_width)}x{vp.get('height', self.viewport_height)}"
+        layout_anomalies = await self._collect_layout_anomalies()
         console_errors, http_errors = await self.drain_errors()
         shot = await self.screenshot_b64() if include_screenshot else None
         return BrowserObservation(
             url=self.page.url,
             title=title,
             aria_snapshot=aria,
+            viewport=vp_str,
             console_errors=console_errors,
             http_errors=http_errors,
+            layout_anomalies=layout_anomalies,
             screenshot_b64=shot,
         )
 
@@ -1059,6 +1209,14 @@ class BrowserDriver:
                     await self.page.evaluate("() => window.scrollBy(0, Math.round(window.innerHeight * 0.8))")
                 await self._settle(networkidle_timeout_ms=800, extra_sleep=0.3)
 
+            elif norm_action == "resize":
+                width, height = parse_viewport_size(value)
+                target_desc = f"viewport:{width}x{height}"
+                self.viewport_width = width
+                self.viewport_height = height
+                await self.page.set_viewport_size({"width": width, "height": height})
+                await self._settle(networkidle_timeout_ms=800, extra_sleep=0.35)
+
             else:
                 raise ValueError(f"Unsupported browser action: {action!r}")
 
@@ -1066,6 +1224,11 @@ class BrowserDriver:
             error_msg = summarize_action_error(str(exc))
 
         console_errors, http_errors, network_events = await self.drain_step_telemetry()
+        layout_anomalies = (
+            await self._collect_layout_anomalies()
+            if norm_action == "resize" and error_msg is None
+            else []
+        )
         shot: str | None = None
         if include_screenshot:
             try:
@@ -1084,5 +1247,6 @@ class BrowserDriver:
             console_errors=console_errors,
             http_errors=http_errors,
             network_events=network_events,
+            layout_anomalies=layout_anomalies,
             screenshot_b64=shot,
         )

@@ -7,7 +7,7 @@ from backend.app.config import MAX_EXPLORE_STEPS, MAX_RUN_COST_USD
 
 class ActionRecord(TypedDict):
     step: int
-    action: str  # click | dblclick | fill | press | select | scroll | navigate | done
+    action: str  # click | dblclick | fill | press | select | scroll | resize | navigate | done
     target: str  # role locator, label, or URL
     value: str | None
     url_after: str

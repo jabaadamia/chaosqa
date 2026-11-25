@@ -18,6 +18,7 @@ from backend.app.browser.driver import (
     format_navigation_error,
     format_observed_diff,
     is_same_site_url,
+    parse_viewport_size,
     summarize_action_error,
 )
 from backend.app.browser.runner import classify_pytest_result
@@ -438,3 +439,23 @@ def test_validate_repro_script_catches_broken_xpath_and_empty_expect_response() 
         'assert int(spin.input_value()) <= 4\n'
     )
     assert _validate_repro_script(good_script) is None
+
+
+def test_parse_viewport_size_and_layout_anomalies_in_diff() -> None:
+    assert parse_viewport_size("mobile") == (390, 844)
+    assert parse_viewport_size("tablet") == (768, 1024)
+    assert parse_viewport_size("desktop") == (1280, 800)
+    assert parse_viewport_size("375x812") == (375, 812)
+    assert parse_viewport_size("100x200") == (320, 480)
+    assert parse_viewport_size("invalid") == (390, 844)
+
+    summary = format_observed_diff(
+        url_before="https://www.kiu.edu.ge/",
+        url_after="https://www.kiu.edu.ge/",
+        layout_anomalies=[
+            "Horizontal page overflow at 390x844: scrollWidth=640px exceeds viewport by +250px"
+        ],
+        target_url="https://www.kiu.edu.ge/",
+    )
+    assert "Layout anomalies:" in summary
+    assert "+250px" in summary

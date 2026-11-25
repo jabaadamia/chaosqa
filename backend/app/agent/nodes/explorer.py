@@ -29,12 +29,13 @@ Your job:
      * **Numeric / quantity inputs:** immediately test **negative (`-1`), zero (`0`), or out-of-bounds** values — don't waste steps on benign numbers like `2`.
      * **Text / promo / search / form inputs:** test **empty `""`**, **unknown/invalid strings (`INVALID_999`)**, and **special characters (`!@#$`)** — not just valid values.
      * **Navigation / language toggles / filters:** toggle back and forth across routes and check URL/state transitions.
+     * **Responsive / mobile layout:** when auditing UI/layout/responsiveness (or general site health), use `"action": "resize"` with `"value": "mobile"` (`390x844`) to check for deterministic horizontal overflow, off-screen clipped controls, or overlapping buttons reported in `Layout / Responsive Geometry Anomalies`.
    - Always form a concrete `expected_outcome` before every action.
 3. Flag `suspect_bug` ONLY when you observe concrete, reproducible evidence of a real first-party defect across these 4 universal QA failure classes:
    - **Runtime & Server Health:** Unhandled first-party HTTP 5xx server error, broken internal route (HTTP 404 on an internal link), or uncaught first-party JavaScript exception (TypeError, ReferenceError, etc.).
    - **Expectation vs. Observed Diff:** An action clearly violates expected user behavior — e.g., clicking a primary button/link/submit causes `NO VISIBLE CHANGE` with `0 requests` (dead control), a navigation/locale toggle produces a malformed or broken route (such as double slashes `//`, duplicated/conflicting path prefixes, or wrong page state), or search/filtering silently fails to update results.
    - **Boundary & Adversarial Inputs:** Empty submissions, invalid formats, negative/zero numeric values, or rapid duplicate submissions (`dblclick`) that corrupt state or bypass validation.
-   - **Data & UI Integrity:** Impossible computed values (negative totals/counts, `NaN`, `undefined`), duplicate records created from a single intent, or stuck blocking overlays.
+   - **Data & UI/Responsive Integrity:** Impossible computed values (negative totals/counts, `NaN`, `undefined`), duplicate records created from a single intent, stuck blocking overlays, or concrete CSS layout geometry defects (`Layout / Responsive Geometry Anomalies`: horizontal page overflow, clipped interactive controls, overlapping buttons on mobile/desktop viewports).
    Do NOT invent or speculate about bugs on healthy applications, and ignore third-party tracker/analytics noise.
 4. NEVER re-report a bug that is already listed in "Already Verified Findings".
 5. Return `"action": "done"` ONLY when all testable parts of the user's goal have been covered (or after verifying the goal's bug) or when you have thoroughly tested the page and found no further bugs. If one sub-flow in a multi-part goal is unavailable or blocked, pivot to test the remaining parts of the goal before returning `"done"`.
@@ -43,10 +44,10 @@ Respond with a single JSON object (no prose outside JSON) matching this schema:
 {
   "thought": "Brief 1-2 sentence assessment of the last step's diff (if any) and your next test step.",
   "expected_outcome": "Short 1-sentence concrete expectation for what should change after this action (URL, UI state, count, language, or message), or null when action is done.",
-  "action": "click" | "dblclick" | "fill" | "press" | "select" | "scroll" | "navigate" | "done",
+  "action": "click" | "dblclick" | "fill" | "press" | "select" | "scroll" | "resize" | "navigate" | "done",
   "role": "ARIA role from the snapshot (e.g. button, textbox, spinbutton, link, combobox) or null",
   "name": "Exact accessible name/label from the snapshot, or null",
-  "value": "String value for fill/select/press/navigate, or 'down'|'up'|'top'|'bottom' for scroll, or null",
+  "value": "String value for fill/select/press/navigate, 'down'|'up'|'top'|'bottom' for scroll, 'mobile'|'tablet'|'desktop'|'WxH' for resize, or null",
   "suspect_bug": null OR {
     "title": "Short bug title",
     "severity": "high" | "medium" | "low",
@@ -244,6 +245,8 @@ def _build_explorer_user_prompt(
     aria_snapshot: str,
     pending_console_errors: list[str],
     pending_http_errors: list[dict[str, Any]],
+    viewport: str = "1280x800",
+    layout_anomalies: list[str] | None = None,
 ) -> str:
     verified = [
         {
@@ -266,6 +269,7 @@ def _build_explorer_user_prompt(
         f"Target URL: {state['target_url']}",
         f"Current URL: {current_url}",
         f"Page Title: {page_title}",
+        f"Viewport: {viewport}",
         f"Goal: {state['goal'] or 'General QA audit — explore interactive flows and boundary inputs for real bugs.'}",
         f"Step: {state['step_count'] + 1} / {state['max_steps']}",
     ]
@@ -299,6 +303,8 @@ def _build_explorer_user_prompt(
         sections.append(f"New Interactive Console/Page Errors:\n{json.dumps(pending_console_errors, indent=2)}")
     if pending_http_errors:
         sections.append(f"New Interactive HTTP 4xx/5xx Errors:\n{json.dumps(pending_http_errors, indent=2)}")
+    if layout_anomalies:
+        sections.append(f"Layout / Responsive Geometry Anomalies:\n{json.dumps(layout_anomalies, indent=2)}")
     sections.append(f"Current ARIA Snapshot (truncated <= 4000 chars):\n```yaml\n{aria_snapshot}\n```")
     return "\n\n".join(sections)
 
@@ -457,6 +463,8 @@ def make_explorer_node(ctx: RunContext):
             aria_snapshot=obs.aria_snapshot,
             pending_console_errors=new_obs_console,
             pending_http_errors=new_obs_http,
+            viewport=obs.viewport,
+            layout_anomalies=obs.layout_anomalies,
         )
 
         try:
@@ -595,6 +603,7 @@ def make_explorer_node(ctx: RunContext):
                 title_after=after_title,
                 aria_diff=aria_diff,
                 network_events=action_result.network_events,
+                layout_anomalies=action_result.layout_anomalies,
                 target_url=state["target_url"],
                 error=action_result.error,
             )
