@@ -259,3 +259,34 @@ async def test_eval_05_whitebox_bug_c_red_to_green_hitl(
         assert result["total_cost_usd"] < 0.15
     finally:
         remove_worktree(repo_dir, Path("/tmp/chaosqa_wt_eval_05_wb_bug_c"))
+
+
+async def test_eval_06_blackbox_healthy_external_site_zero_false_positives() -> None:
+    """EVAL-06: Black-Box on a healthy public site respects MAX_STEPS with zero false-positive REPRO_VERIFIED bugs."""
+    settings = Settings(manage_demo_target=False)
+    if not settings.azure_openai_api_key or not settings.azure_openai_base_url:
+        pytest.skip("AZURE_OPENAI_API_KEY and AZURE_OPENAI_BASE_URL are required for Tier 3 live_eval tests")
+
+    events = RunEventBus()
+    result = await run_blackbox_agent(
+        run_id="eval_06_healthy_external",
+        thread_id="thread_eval_06",
+        target_url="https://demo.playwright.dev/todomvc",
+        settings=settings,
+        events=events,
+        mode="blackbox",
+        goal="Add two todo items, mark one completed, filter active and completed items, and verify basic behavior.",
+        max_steps=8,
+        max_cost_usd=0.10,
+        reset_demo_on_start=False,
+    )
+
+    verified = [f for f in result["findings"] if f["status"] == "repro_verified"]
+    print(
+        f"\n[EVAL-06] steps={result['step_count']} cost=${result['total_cost_usd']:.5f} "
+        f"verified={len(verified)} titles={[f['title'] for f in verified]}"
+    )
+    assert result.get("error") is None, f"Unexpected run error: {result.get('error')}"
+    assert result["step_count"] <= 8
+    assert verified == [], f"Expected zero false-positive findings on healthy TodoMVC, got: {verified}"
+    assert result["total_cost_usd"] < 0.10

@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     max_patch_attempts: int = Field(default=MAX_PATCH_ATTEMPTS)
     max_run_cost_usd: float = Field(default=MAX_RUN_COST_USD)
 
+    # Operational public-deployment guardrails (0 disables)
+    max_active_runs: int = Field(default=1)
+    max_daily_cost_usd: float = Field(default=2.00)
+
     # LangGraph checkpointer requirement
     langgraph_strict_msgpack: bool = Field(default=True)
 

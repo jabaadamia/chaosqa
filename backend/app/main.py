@@ -319,6 +319,8 @@ def create_app(
             "demo_target_repo_initialized": repo_initialized,
             "llm_provider": cfg.resolved_llm_provider(),
             "llm_model": cfg.resolved_llm_model(),
+            "max_active_runs": cfg.max_active_runs,
+            "max_daily_cost_usd": cfg.max_daily_cost_usd,
             "strict_msgpack": os.environ.get("LANGGRAPH_STRICT_MSGPACK", "").lower() == "true",
         }
         code = status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE
@@ -328,6 +330,26 @@ def create_app(
     async def create_run(req: CreateRunRequest) -> dict[str, Any]:
         db = _get_db()
         events = _get_events()
+
+        if cfg.max_active_runs > 0 and events.active_task_count() >= cfg.max_active_runs:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Another QA run is already in progress (limit: {cfg.max_active_runs} active run). "
+                    "Wait for it to finish or stop it before starting a new run."
+                ),
+            )
+
+        if cfg.max_daily_cost_usd > 0:
+            daily_spend = await db.get_daily_spend_usd()
+            if daily_spend >= cfg.max_daily_cost_usd:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"Daily LLM spend cap reached (${daily_spend:.2f} / ${cfg.max_daily_cost_usd:.2f}). "
+                        "Reset or raise MAX_DAILY_COST_USD to continue."
+                    ),
+                )
 
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         thread_id = f"thread_{run_id}"

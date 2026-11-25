@@ -54,3 +54,55 @@ async def test_health_normalizes_wildcard_demo_target_host() -> None:
         # 503 expected because lifespan wasn't started (db=None), but payload must normalize URL
         body = res.json()
         assert body["demo_target_url"] == "http://127.0.0.1:8081"
+
+
+@pytest.mark.asyncio
+async def test_operational_guardrails_block_concurrent_runs_and_daily_cap() -> None:
+    import asyncio
+
+    from backend.app.agent.events import RunEventBus
+
+    class _StubDB:
+        def __init__(self, spend: float) -> None:
+            self.spend = spend
+
+        async def get_daily_spend_usd(self) -> float:
+            return self.spend
+
+    # 1. Concurrency cap returns HTTP 429 when an active task is already running
+    app = create_app(Settings(manage_demo_target=False, max_active_runs=1, max_daily_cost_usd=5.0))
+    events = RunEventBus()
+    blocker = asyncio.create_task(asyncio.sleep(30))
+    events.register_task("run_existing", blocker)
+    app.state.db = _StubDB(spend=0.05)
+    app.state.events = events
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            res = await client.post(
+                "/api/runs",
+                json={"target_url": "http://127.0.0.1:8081", "goal": "Test", "mode": "blackbox"},
+            )
+            assert res.status_code == 429
+            assert "already in progress" in res.json()["detail"].lower()
+    finally:
+        blocker.cancel()
+        try:
+            await blocker
+        except asyncio.CancelledError:
+            pass
+
+    # 2. Daily USD spend cap returns HTTP 429 when daily spend >= max_daily_cost_usd
+    app2 = create_app(Settings(manage_demo_target=False, max_active_runs=2, max_daily_cost_usd=1.00))
+    app2.state.db = _StubDB(spend=1.25)
+    app2.state.events = RunEventBus()
+
+    transport2 = httpx.ASGITransport(app=app2)
+    async with httpx.AsyncClient(transport=transport2, base_url="http://test") as client:
+        res2 = await client.post(
+            "/api/runs",
+            json={"target_url": "http://127.0.0.1:8081", "goal": "Test", "mode": "blackbox"},
+        )
+        assert res2.status_code == 429
+        assert "daily llm spend cap" in res2.json()["detail"].lower()

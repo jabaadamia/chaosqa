@@ -104,7 +104,10 @@ function diffSection(finding, overrides) {
         <span class="flex items-center gap-2">${CHEVRON}<span class="section-label">Patch diff</span>
           <span class="font-mono text-[11px]"><span class="text-[#3FB950]">+${stats.added}</span> <span class="text-[#F85149]">−${stats.removed}</span> <span class="text-ink-faint">· ${stats.files} file${stats.files === 1 ? "" : "s"}</span></span>
         </span>
-        <button type="button" class="btn-xs" data-action="copy-diff" data-finding-id="${escapeHtml(finding.id)}">Copy</button>
+        <span class="flex items-center gap-1.5">
+          <button type="button" class="btn-xs" data-action="copy-diff" data-finding-id="${escapeHtml(finding.id)}">Copy</button>
+          <button type="button" class="btn-xs" data-action="download-patch" data-finding-id="${escapeHtml(finding.id)}">Download .patch</button>
+        </span>
       </summary>
       ${renderDiff(finding.patch_diff)}
     </details>`;

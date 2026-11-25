@@ -52,6 +52,11 @@ class RunEventBus:
             self.create_channel(run_id)
         self._channels[run_id].task = task
 
+    def active_task_count(self) -> int:
+        return sum(
+            1 for ch in self._channels.values() if ch.task is not None and not ch.task.done()
+        )
+
     async def emit(self, run_id: str, event_type: str, payload: dict[str, Any]) -> None:
         if run_id not in self._channels:
             self.create_channel(run_id)

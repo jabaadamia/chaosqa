@@ -710,6 +710,9 @@ els.findingsList.addEventListener("click", async (e) => {
     case "copy-diff":
       toast((await copyText(f.patch_diff || "")) ? "Diff copied." : "Copy failed.");
       break;
+    case "download-patch":
+      downloadText(`chaosqa_fix_${f.id}.patch`, f.patch_diff || "");
+      break;
     case "show-shot":
       showFrame(findingScreenshotUrl(state.runId, f.id), { url: els.browserUrl.textContent });
       break;

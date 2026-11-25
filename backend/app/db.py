@@ -104,6 +104,20 @@ class DatabaseManager:
             row = await cur.fetchone()
             return bool(row and row["ok"] == 1)
 
+    async def get_daily_spend_usd(self) -> float:
+        """Sum total USD spend for all runs started since UTC midnight."""
+        assert self.pool is not None
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                """
+                SELECT COALESCE(SUM(total_cost_usd), 0.0)::DOUBLE PRECISION AS total
+                FROM runs
+                WHERE created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'UTC')
+                """
+            )
+            row = await cur.fetchone()
+            return float(row["total"]) if row and row.get("total") is not None else 0.0
+
     async def create_run(
         self,
         *,
