@@ -1,48 +1,49 @@
-# Build Roadmap 
+# Build Roadmap
 
 ## Milestone 1 — Foundation & Bundled Target (Sat Nov 21 – Sun Nov 22) ✅
-- Initialize `pyproject.toml` (`uv`), `.env.example`, `.gitignore`, `Dockerfile`, `docker-compose.yml` (app + local Postgres 16), and `justfile` (`dev`, `up`, `down`, `clean`, `logs`, `test`, `reset-target`, `deploy`).
-- Verify exact OpenRouter model slug for Gemini 3.8 Flash (`google/gemini-3.8-flash`) and lock it in `.env.example` and `config.py`.
-- Build full-stack `demo_target/` ("Tbilisi Brew & Gear" — FastAPI + SQLite + modular Vanilla JS) with the 4 bugs, `/health`, `POST /reset`, and passing baseline `pytest` suite.
-- Implement `db.py` (Postgres pool + `runs`/`findings` tables + `langgraph-checkpoint-postgres` setup), `llm.py` (`httpx` OpenRouter client + explicit `usage.cost` tracker), and minimal `main.py` (`/health` + managed `demo_target` subprocess on port 8081 + `/tmp/demo_target_repo` git init).
-- **Gate:** `docker compose up` starts cleanly with Postgres 16 + Chromium; `pytest demo_target/tests` and Tier 1 unit tests pass.
+- Initialized `pyproject.toml` (`uv`), `.env.example`, `.gitignore`, `Dockerfile`, `docker-compose.yml` (app + local Postgres 16), `.github/workflows/ci.yml`, and `justfile`.
+- Built full-stack `demo_target/` ("Tbilisi Brew & Gear" — FastAPI + SQLite + modular Vanilla JS) with 4 planted cross-layer bugs, `/health`, `POST /reset`, and passing baseline `pytest` suite.
+- Implemented `db.py` (Postgres pool + `runs`/`findings` tables + `langgraph-checkpoint-postgres` setup), `llm.py` (`httpx` LLM client + USD tracker), and `main.py` (`/health` + managed `demo_target` subprocess on `127.0.0.1:8081` + `/tmp/demo_target_repo` git init).
+- **Gate:** Passed — `just up` boots cleanly with Postgres 16 + Chromium; `just test` green.
 
-## Milestone 2 — Mode 1: Black-Box Explorer & Reproducer (Mon Nov 23 – Tue Nov 24)
-- Implement `browser/driver.py` (`playwright.async_api` Chromium, `aria_snapshot()` capped at 4,000 chars, console/`pageerror`/HTTP capture, resilient role/label fallback, live screenshot bytes).
-- Implement `browser/runner.py` (subprocess runner for standalone `playwright.sync_api` `pytest` scripts with `TARGET_URL` env injection, 30s timeout, assertion-vs-syntax classification, and automatic `POST /reset` when targeting bundled `demo_target`).
-- Build `explorer` and `reproducer` LangGraph nodes (lightweight checkpoint state without base64 images, finding deduplication, `action="done"` early stop, generous `max_tokens` for Gemini 3.8 Flash reasoning headroom).
-- Add REST & buffered-replay SSE streaming endpoints (`POST /api/runs`, `GET /api/runs`, `GET /api/runs/{id}`, `GET /api/runs/{id}/stream`, `POST /api/runs/{id}/stop`).
-- Add Tier 1 (`test_aria_truncation.py`, `test_repro_runner.py`), Tier 2 (`test_graph_blackbox.py`), and Tier 3 (`eval_benchmark.py` for `EVAL-01`–`EVAL-03`) tests.
-- **Gate:** ChaosQA finds and deterministically reproduces (`REPRO_VERIFIED [RED]`) Bugs A, B, and C on `demo_target` (`EVAL-01` to `EVAL-03` pass at `< $0.10`/run).
+## Milestone 2 — Mode 1: Black-Box Explorer & Reproducer (Mon Nov 23 – Tue Nov 24) ✅
+- Implemented `browser/driver.py` (`playwright.async_api` Chromium, smart-budgeted `aria_snapshot()` capped at 4,000 chars, first-party console/`pageerror`/HTTP capture, resilient role/label fallback, `scroll` + `resize` presets + deterministic layout geometry checks, live JPEG screenshot bytes).
+- Implemented `browser/runner.py` (subprocess runner for standalone `playwright.sync_api` `pytest` scripts with `TARGET_URL` env injection, static pre-flight linter, 45s timeout, assertion-vs-syntax classification, and automatic `POST /reset` when targeting bundled `demo_target`).
+- Built `explorer` and `reproducer` LangGraph nodes (hypothesis-diff verification loop, baseline vs. interaction error separation, distinct multi-finding IDs, deduplication, `action="done"` early stop).
+- Added REST & Envoy-safe buffered-replay SSE endpoints (`POST /api/runs`, `GET /api/runs`, `GET /api/runs/{id}`, `GET /api/runs/{id}/stream`, `POST /api/runs/{id}/stop`, screenshot serving).
+- **Gate:** Passed — `EVAL-01`, `EVAL-02`, `EVAL-03`, and `EVAL-06` all pass on `gpt-6-luna`.
 
-## Milestone 3 — Mode 2: White-Box Fixer, Verifier & HITL Gate (Wed Nov 25)
-- Implement `fixer` node (file discovery across `.py` and `.js`, search-and-replace edits, `git worktree` creation, unified diff capture).
-- Implement `verifier` node (boot patched worktree on ephemeral port with isolated `DEMO_TARGET_DB_PATH`, re-run Playwright repro script via `TARGET_URL` to GREEN, run `demo_target/tests`, clean teardown).
-- Wire `human_gate` node using LangGraph `interrupt()` and `POST /api/runs/{id}/decision` resume endpoint (persists approved diff in Postgres, cleans up worktree).
-- Add Tier 1 (`test_worktree_patcher.py`), Tier 2 (`test_graph_whitebox_hitl.py`), and Tier 3 (`EVAL-04` & `EVAL-05`) tests.
-- **Gate:** End-to-end White-Box runs (`EVAL-04` & `EVAL-05`) go RED → GREEN and pause/resume cleanly via API.
+## Milestone 3 — Mode 2: White-Box Fixer, Verifier & HITL Gate (Wed Nov 25) ✅
+- Implemented `fixer` node (backend `.py` and frontend `.js` file discovery, search-and-replace edits with full-stack UI error recovery guidance, `git worktree` isolation, unified diff capture).
+- Implemented `verifier` node (boots patched worktree on ephemeral port with isolated `DEMO_TARGET_DB_PATH`, re-runs Playwright repro script via `TARGET_URL` to GREEN, runs `demo_target/tests`, clean teardown).
+- Wired `human_gate` node using LangGraph `interrupt()` and `POST /api/runs/{id}/decision` resume endpoint (persists approved diff in Postgres, cleans up worktree).
+- Standardized LLM provider layer cleanly on Azure AI Foundry (`gpt-6-luna`, `$0.10 / $0.50` per 1M).
+- **Gate:** Passed — `EVAL-04` & `EVAL-05` pass `RED → Patch → GREEN + Pytest GREEN` and pause/resume cleanly via API (**6/6 live evals passing**).
 
-## Milestone 4 — Split-Screen Dashboard UI & Cloud Run Deploy (Thu Nov 26)
-- Build `backend/app/static/` (plain HTML + Tailwind CDN + Vanilla JS served by FastAPI):
-  - Launch bar (preset toggle, URL/goal inputs, Run + Stop buttons, live cost/step badge, past-runs drawer).
-  - Left pane: live browser frame stream (`EventSource` with replay) + LangGraph node/action trace.
-  - Right pane: finding status badges, copyable Playwright repro script, unified diff viewer, Approve/Reject HITL buttons.
-- Provision Neon Free Postgres (`PROD_DATABASE_URL`) and execute Cloud Run deployment (`just deploy`) to verify Chromium, Neon SSL, worktree subprocess boot, and SSE streaming in production.
-- **Gate:** Full demo flow works end-to-end from the browser (locally and on Cloud Run) with zero terminal intervention.
+## Milestone 4 — Split-Screen Dashboard UI, Analytics & Azure Deploy (Wed Nov 25) ✅
+- Built `backend/app/static/` (plain HTML + Tailwind CDN + modular Vanilla JS served by FastAPI):
+  - Split-screen **Live Console** (preset toggle, Black-Box quick-goal chips, live browser viewport stream, Execution Trace with `expected`/`observed` diff, Findings with `RED → GREEN` proof strip, copy/download `.py` repro + `.patch` diff, Approve/Reject HITL buttons).
+  - **Analytics** view (`/analytics` — run KPIs, SVG spend/run charts, run history table, and Run Inspector).
+- Added operational guardrails (`MAX_ACTIVE_RUNS=1`, `MAX_DAILY_COST_USD=2.00`) and Envoy-safe SSE keepalive/no-buffering headers.
+- Provisioned **Neon Free Tier PostgreSQL 16** (`PROD_DATABASE_URL`) and deployed to **Azure Container Apps** (`just deploy-azure`):
+  - Live URL: `https://chaosqa.delightfulpebble-c6d35f7e.swedencentral.azurecontainerapps.io/`
+- **Gate:** Passed — 60/60 offline tests green (`just test`) and live Azure Container Apps deployment verified.
 
-## Milestone 5 — Eval Freeze & Rehearsal (Fri Nov 27)
-- Run full Tier 3 benchmark (`EVAL-01` to `EVAL-06`) against the deployed Cloud Run URL and verify latency (<90s) and cost (<= $0.15/run).
+## Milestone 5 — Final Verification & Rehearsal (Thu Nov 26 – Fri Nov 27)
+- Seed 2–3 clean showcase runs on the live Azure Container Apps URL (1 White-Box approved run + 1–2 Black-Box runs) so Analytics displays real cloud telemetry.
+- Push final commits to `origin/main` and verify green GitHub Actions CI.
 - Record a 90-second backup video of the live run in case of demo-day Wi-Fi outage.
 - **Cut-Line Rule:** Freeze core features by Friday 18:00. Only bug fixes and prompt polish after that.
 
 ## Demo Day (Sat Nov 28)
-- Run 2 full rehearsals of the 6-minute live flow (Act 1: White-Box RED→GREEN + HITL on bundled target; Act 2: Black-Box on a live audience/public URL).
-- Verify both the Cloud Run URL and local `docker compose up` fallback are warm 30 minutes before the call.
+- Run 2 full rehearsals of the 6-minute live flow (Act 1: White-Box `RED → GREEN` + HITL on bundled target; Act 2: Black-Box on a live public URL including mobile responsive check).
+- Warm up the Azure Container Apps URL (`/health`) and keep local `just up` ready as fallback 30 minutes before the presentation.
 
 ---
 
-## Below the Line (Only If Ahead of Schedule on Fri Nov 27)
-1. **Live Target Patch Apply & Restart:** On clicking Approve Patch, apply the diff to `/tmp/demo_target_repo` and restart port 8081 so the live app immediately reflects the fix.
-2. **Local Django + Vite/React Smoke Test:** Run ChaosQA locally in Mode 1 (Black-Box) against your local Django + React e-commerce app (`http://localhost:5173`) to capture a real unseen bug.
-3. **Downloadable Trace Bundle:** Zip screenshot + Playwright test + console logs into a single `.zip` download button.
-4. **Multi-Bug Loop:** Allow White-Box mode to continue hunting for a second bug after the first patch is approved.
+## Post-MVP / V2 Scaling Roadmap
+1. **Arbitrary GitHub Repo White-Box (Sandboxed Runners):** Replace the local `git worktree` subprocess runner with an ephemeral isolated sandbox (GitHub Actions runner or E2B/Modal microVM) driven by a repo `devcontainer.json` or `start_cmd`/`test_cmd`, avoiding untrusted RCE while supporting polyglot stacks.
+2. **GitHub PR Integration:** On Human Gate approval, open a draft Pull Request directly on GitHub with the verified Playwright regression test and minimal diff.
+3. **Durable Screenshot Storage:** Persist finding evidence JPEGs in PostgreSQL or Azure Blob Storage so historical Analytics screenshots survive container scale-to-zero restarts.
+4. **Multi-Bug White-Box Loop:** Continue hunting and patching additional verified bugs after the first patch is approved.
+5. **Downloadable Trace Bundle:** Export screenshot + Playwright `.py` test + `.patch` + console/HTTP logs as a single `.zip` archive.
