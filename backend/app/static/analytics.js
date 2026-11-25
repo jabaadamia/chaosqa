@@ -256,6 +256,8 @@ export function createAnalyticsController({ onBackToWorkspace, onOpenRunInWorksp
             </summary>
             <div class="px-3 pb-2.5 pt-1 pl-[42px] space-y-1.5 text-[11.5px] font-mono">
               ${rec.thought ? `<p class="font-sans text-[12px] text-ink-muted leading-snug">${escapeHtml(rec.thought)}</p>` : ""}
+              ${rec.expected_outcome ? `<p class="font-sans text-[11.5px] text-ink-faint leading-snug"><span class="font-mono">expected:</span> <span class="text-ink-muted">${escapeHtml(rec.expected_outcome)}</span></p>` : ""}
+              ${rec.observed_diff ? `<p class="text-ink-faint break-all">observed: <span class="text-ink-muted">${escapeHtml(rec.observed_diff)}</span></p>` : ""}
               ${rec.url_after ? `<p class="text-ink-faint break-all">url: <span class="text-ink-muted">${escapeHtml(rec.url_after)}</span></p>` : ""}
               ${rec.error ? `<p class="text-[#F85149] break-all">error: ${escapeHtml(rec.error)}</p>` : ""}
               ${consoleErrs.length ? `<pre class="code-block rounded border border-line" style="max-height:110px;white-space:pre-wrap">${escapeHtml(consoleErrs.join("\n"))}</pre>` : ""}
@@ -506,6 +508,9 @@ export function createAnalyticsController({ onBackToWorkspace, onOpenRunInWorksp
         break;
       case "copy-diff":
         onToast && onToast((await copyText(f.patch_diff || "")) ? "Diff copied." : "Copy failed.");
+        break;
+      case "download-patch":
+        downloadText(`chaosqa_fix_${f.id}.patch`, f.patch_diff || "");
         break;
       case "show-shot": {
         const img = els.detailPane.querySelector("#detail-shot-img");

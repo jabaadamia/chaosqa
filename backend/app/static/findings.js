@@ -113,6 +113,36 @@ function diffSection(finding, overrides) {
     </details>`;
 }
 
+function proofStripHtml(finding) {
+  if (!isVerified(finding)) return "";
+  const fixed = finding.status === "fix_verified" || finding.status === "approved";
+  const hasPatch = Boolean(finding.patch_diff);
+  const stats = hasPatch ? diffStats(parseUnifiedDiff(finding.patch_diff)) : null;
+  const verifyOut = String(finding.verify_output || "");
+  const pytestGreen = fixed && verifyOut.includes("EXISTING PYTEST SUITE: GREEN");
+
+  const pills = [
+    '<span class="inline-flex items-center gap-1 font-mono text-[10.5px] text-[#F85149]"><span class="status-dot" style="width:5px;height:5px;background:#F85149"></span>Repro RED</span>',
+  ];
+  if (stats) {
+    pills.push(
+      `<span class="font-mono text-[10.5px] text-ink-muted">Patch <span class="text-[#3FB950]">+${stats.added}</span>/<span class="text-[#F85149]">−${stats.removed}</span></span>`
+    );
+  }
+  if (fixed) {
+    pills.push(
+      '<span class="inline-flex items-center gap-1 font-mono text-[10.5px] text-[#3FB950]"><span class="status-dot" style="width:5px;height:5px;background:#3FB950"></span>Repro GREEN</span>'
+    );
+  }
+  if (pytestGreen) {
+    pills.push(
+      '<span class="inline-flex items-center gap-1 font-mono text-[10.5px] text-[#3FB950]"><span class="status-dot" style="width:5px;height:5px;background:#3FB950"></span>Pytest GREEN</span>'
+    );
+  }
+
+  return `<div class="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-line bg-canvas/70 px-2.5 py-1.5">${pills.join('<span class="text-ink-faint text-[10px]">→</span>')}</div>`;
+}
+
 export function renderFindingCard(finding, overrides) {
   const tone = (FINDING_STATUS[finding.status] || {}).tone || "neutral";
   const severity = String(finding.severity || "").toLowerCase();
@@ -139,6 +169,7 @@ export function renderFindingCard(finding, overrides) {
       </div>
       <h3 class="mt-2.5 text-[14px] font-medium leading-snug text-ink">${escapeHtml(finding.title || "Untitled finding")}</h3>
       ${finding.summary ? `<p class="mt-1.5 text-[12.5px] leading-relaxed text-ink-muted">${escapeHtml(finding.summary)}</p>` : ""}
+      ${proofStripHtml(finding)}
       ${evidenceHtml(finding)}
     </div>
     ${scriptSection(finding, overrides)}

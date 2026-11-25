@@ -40,6 +40,7 @@ const els = {
   url: $("target-url"),
   goal: $("goal-input"),
   goalChips: $("goal-chips"),
+  customGoalChips: $("custom-goal-chips"),
   runBtn: $("run-btn"),
   stopBtn: $("stop-btn"),
   telemetry: $("telemetry"),
@@ -132,6 +133,10 @@ function setPreset(preset, { keepUrl = false } = {}) {
   const demo = preset === "demo";
   els.goalChips.classList.toggle("hidden", !demo);
   els.goalChips.classList.toggle("flex", demo);
+  if (els.customGoalChips) {
+    els.customGoalChips.classList.toggle("hidden", demo);
+    els.customGoalChips.classList.toggle("flex", !demo);
+  }
   els.url.readOnly = demo;
   els.url.classList.toggle("text-ink-muted", demo);
   els.presetHint.textContent = demo
@@ -262,6 +267,8 @@ function appendTraceRow(evt, { hydrated = false } = {}) {
         ${kv("action", isError ? null : p.action)}
         ${kv("target", isError ? p.message : p.target)}
         ${kv("value", p.value)}
+        ${kv("expected", p.expected_outcome, false)}
+        ${kv("observed", p.observed_diff)}
         ${kv("url", p.url)}
         ${kv("cost", p.cost_usd !== undefined ? formatUsd(p.cost_usd) : null)}
         ${kv("error", p.error)}
@@ -512,6 +519,8 @@ async function syncRunFromRest(runId) {
             node: "explorer",
             step: rec.step,
             thought: rec.thought,
+            expected_outcome: rec.expected_outcome,
+            observed_diff: rec.observed_diff,
             action: rec.action,
             target: rec.target,
             value: rec.value,
@@ -668,12 +677,15 @@ for (const btn of els.presetBtns) {
   });
 }
 
-els.goalChips.addEventListener("click", (e) => {
-  const chip = e.target.closest("[data-goal]");
-  if (!chip) return;
-  els.goal.value = chip.dataset.goal;
-  els.goal.focus();
-});
+for (const container of [els.goalChips, els.customGoalChips]) {
+  if (!container) continue;
+  container.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-goal]");
+    if (!chip) return;
+    els.goal.value = chip.dataset.goal;
+    els.goal.focus();
+  });
+}
 
 els.historyBtn.addEventListener("click", () => showAnalytics());
 els.analyticsLivePill.addEventListener("click", () => showWorkspace());
