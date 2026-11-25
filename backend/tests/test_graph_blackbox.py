@@ -536,3 +536,124 @@ def test_repro_too_fast():
     # Verify retry feedback mentioning PASSED (GREEN) was passed to the second reproducer LLM call
     assert len(scripted_llm.calls) == 4
     assert "PASSED (GREEN)" in scripted_llm.calls[3][1]["content"]
+
+
+async def test_blackbox_multi_finding_preserves_distinct_finding_ids(
+    demo_target_server: tuple[str, int],
+    tmp_path: Path,
+) -> None:
+    """Black-Box mode discovering 2 bugs in one run must preserve BOTH findings without overwriting."""
+    base_url, port = demo_target_server
+    httpx.post(f"{base_url}/reset", timeout=5.0).raise_for_status()
+
+    settings = Settings(
+        azure_openai_api_key="test-key",
+        azure_openai_base_url="https://test-foundry.services.ai.azure.com/openai/v1",
+        demo_target_port=port,
+        manage_demo_target=False,
+    )
+    events = RunEventBus()
+    run_id = "run_multi_finding"
+    thread_id = "thread_multi_finding"
+    cancel_event = events.create_channel(run_id)
+
+    bug_b_repro_script = """```python
+import os
+from playwright.sync_api import sync_playwright
+
+BASE_URL = os.environ.get("TARGET_URL", "http://127.0.0.1:8081")
+
+def test_repro_empty_cart_checkout():
+    page_errors = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
+        try:
+            page = browser.new_page()
+            page.on("pageerror", lambda err: page_errors.append(f"{err.name}: {err.message}"))
+            page.goto(BASE_URL, wait_until="networkidle")
+            page.get_by_role("button", name="Checkout").click()
+            page.wait_for_timeout(300)
+            assert not page_errors, f"Uncaught JS error: {page_errors}"
+        finally:
+            browser.close()
+```"""
+
+    scripted_llm = ScriptedLLMClient(
+        settings,
+        responses=[
+            # Finding 1: empty-cart Checkout -> JS TypeError
+            json.dumps(
+                {
+                    "thought": "Click Checkout on empty cart.",
+                    "action": "click",
+                    "role": "button",
+                    "name": "Checkout",
+                    "value": None,
+                    "suspect_bug": None,
+                }
+            ),
+            bug_b_repro_script,
+            # Finding 2: invalid promo code -> HTTP 500
+            json.dumps(
+                {
+                    "thought": "Fill invalid promo code.",
+                    "action": "fill",
+                    "role": "textbox",
+                    "name": "Promo code",
+                    "value": "BADCODE",
+                    "suspect_bug": None,
+                }
+            ),
+            json.dumps(
+                {
+                    "thought": "Submit invalid promo code.",
+                    "action": "click",
+                    "role": "button",
+                    "name": "Apply Promo",
+                    "value": None,
+                    "suspect_bug": None,
+                }
+            ),
+            BUG_A_REPRO_SCRIPT,
+            # Done
+            json.dumps(
+                {
+                    "thought": "Both bugs verified.",
+                    "action": "done",
+                    "role": None,
+                    "name": None,
+                    "value": None,
+                    "suspect_bug": None,
+                }
+            ),
+        ],
+    )
+
+    state = initial_agent_state(
+        run_id=run_id,
+        target_url=base_url,
+        mode="blackbox",
+        goal="Find multiple bugs",
+        stop_on_first_bug=False,
+    )
+    async with BrowserDriver(headless=True) as driver:
+        ctx = RunContext(
+            run_id=run_id,
+            driver=driver,
+            llm=scripted_llm,
+            db=None,
+            events=events,
+            settings=settings,
+            screenshot_dir=tmp_path / "shots",
+            cancel_event=cancel_event,
+        )
+        graph = build_blackbox_graph(ctx, checkpointer=MemorySaver())
+        result = await graph.ainvoke(
+            state,
+            config={"configurable": {"thread_id": thread_id}},
+        )
+
+    verified = [f for f in result["findings"] if f["status"] == "repro_verified"]
+    assert len(verified) == 2
+    assert len({f["id"] for f in verified}) == 2
+    assert {f["category"] for f in verified} == {"console_error", "http_500"}

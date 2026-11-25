@@ -28,6 +28,7 @@ STRICT REQUIREMENTS — FOLLOW EVERY RULE:
 6. Distill ONLY the minimal sequence of steps needed to reproduce the reported bug (omit unrelated earlier exploration steps and unrelated intermediate assertions) using resilient Playwright locators (`get_by_role`, `get_by_label`, `get_by_placeholder`) taken directly from the ARIA snapshot and action history.
    - CRITICAL Playwright Python API rules:
      * `name=` in `get_by_role()`, `get_by_label()`, or `get_by_placeholder()` accepts ONLY a plain `str` or `re.compile(...)` (never pass a `lambda` or Python function as `name=`).
+     * For short or CSS-styled labels (such as `"GEO"`/`"ENG"` language toggles), prefer case-insensitive exact regex with `.first` — e.g. `page.get_by_role("link", name=re.compile(r"^geo$", re.I)).first` — to avoid strict-mode substring collisions or uppercase CSS mismatches.
      * `playwright.sync_api.Page` has NO `wait_for_response()` or `wait_for_request()` method — ALWAYS put the triggering `.click()`/`.fill()` INSIDE `with page.expect_response(...) as resp_info:` (NEVER put `pass` inside the `with` block!), OR simply call `page.wait_for_timeout(600)` after the action.
      * NEVER use ARIA role names (`term`, `definition`, `spinbutton`, `textbox`, `region`, `complementary`) as raw CSS or XPath tag names inside `page.locator(...)` / `locator("xpath=...")` — use `page.get_by_role(...)`, `page.get_by_label(...)`, or `page.get_by_text(...)` instead.
    - CRITICAL RED -> GREEN rule for INVALID / ADVERSARIAL inputs (negative/zero/out-of-stock quantities, invalid promo codes, empty/malformed forms):
@@ -271,12 +272,14 @@ def make_reproducer_node(ctx: RunContext):
                 await ctx.db.update_run(ctx.run_id, **totals)
             await ctx.events.emit(ctx.run_id, "finding", dict(finding))
             # If continuing exploration in Black-Box mode, resync browser DOM after /reset
-            if state["mode"] != "whitebox" and not state.get("stop_on_first_bug"):
+            # and clear active_finding_id so subsequent findings never overwrite this verified row.
+            continuing_blackbox = state["mode"] != "whitebox" and not state.get("stop_on_first_bug")
+            if continuing_blackbox:
                 await _resync_browser_if_needed()
             return {
                 "findings": findings,
                 "suspected_bug": None,
-                "active_finding_id": finding_id,
+                "active_finding_id": None if continuing_blackbox else finding_id,
                 "repro_attempts": 0,
                 "repro_feedback": None,
                 **totals,

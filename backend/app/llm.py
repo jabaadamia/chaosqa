@@ -172,11 +172,28 @@ class LLMClient:
         response: httpx.Response | None = None
         max_attempts = 3
         for attempt in range(max_attempts):
-            if self._external_client is not None:
-                response = await self._external_client.post(url, headers=headers, json=payload)
-            else:
-                async with httpx.AsyncClient(timeout=self.settings.llm_timeout_seconds) as client:
-                    response = await client.post(url, headers=headers, json=payload)
+            try:
+                if self._external_client is not None:
+                    response = await self._external_client.post(url, headers=headers, json=payload)
+                else:
+                    async with httpx.AsyncClient(timeout=self.settings.llm_timeout_seconds) as client:
+                        response = await client.post(url, headers=headers, json=payload)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                err_detail = str(exc).strip() or type(exc).__name__
+                logger.warning(
+                    "Azure AI Foundry transport error on attempt %d/%d: %s (%s)",
+                    attempt + 1,
+                    max_attempts,
+                    type(exc).__name__,
+                    err_detail,
+                )
+                if attempt + 1 < max_attempts:
+                    await asyncio.sleep(2.0 * (attempt + 1))
+                    continue
+                raise RuntimeError(
+                    f"Azure AI Foundry request failed after {max_attempts} attempts "
+                    f"({type(exc).__name__}: {err_detail})"
+                ) from exc
 
             if not response.is_error:
                 break

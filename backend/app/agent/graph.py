@@ -310,6 +310,7 @@ async def run_agent(
 
     except Exception as exc:
         logger.exception("Agent run %s failed unexpectedly", run_id)
+        err_msg = str(exc).strip() or f"{type(exc).__name__} (no error details)"
         wt_path = Path(final_state.get("worktree_path") or f"/tmp/chaosqa_wt_{run_id}")
         if wt_path.exists():
             remove_worktree(
@@ -323,23 +324,23 @@ async def run_agent(
                 total_input_tokens=llm.tracker.total_input_tokens,
                 total_output_tokens=llm.tracker.total_output_tokens,
                 total_cost_usd=llm.tracker.total_cost_usd,
-                error=str(exc),
+                error=err_msg,
             )
-        await events.emit(run_id, "error", {"message": str(exc)})
+        await events.emit(run_id, "error", {"message": err_msg})
         await events.emit(
             run_id,
             "done",
             {
                 "run_id": run_id,
                 "status": "failed",
-                "error": str(exc),
+                "error": err_msg,
                 "total_cost_usd": llm.tracker.total_cost_usd,
             },
         )
         final_state["total_input_tokens"] = llm.tracker.total_input_tokens
         final_state["total_output_tokens"] = llm.tracker.total_output_tokens
         final_state["total_cost_usd"] = llm.tracker.total_cost_usd
-        final_state["error"] = str(exc)
+        final_state["error"] = err_msg
         return final_state
 
     finally:

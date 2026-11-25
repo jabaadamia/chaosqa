@@ -443,6 +443,7 @@ def make_explorer_node(ctx: RunContext):
                     "action_history": action_history,
                     "baseline_error_signatures": baseline_error_sigs,
                     "suspected_bug": load_bug,
+                    "active_finding_id": None,
                     "repro_attempts": 0,
                     "repro_feedback": None,
                 }
@@ -568,6 +569,7 @@ def make_explorer_node(ctx: RunContext):
                     "action_history": action_history,
                     "baseline_error_signatures": baseline_error_sigs,
                     "suspected_bug": suspect_bug,
+                    "active_finding_id": None,
                     "repro_attempts": 0,
                     "repro_feedback": None,
                     **totals,
@@ -695,6 +697,7 @@ def make_explorer_node(ctx: RunContext):
             "action_history": action_history,
             "baseline_error_signatures": baseline_error_sigs,
             "suspected_bug": auto_bug,
+            "active_finding_id": None,
             "repro_attempts": 0,
             "repro_feedback": None,
             **totals,

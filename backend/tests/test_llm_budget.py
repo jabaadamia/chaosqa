@@ -260,3 +260,50 @@ def test_reasoning_model_detection_boundaries() -> None:
     assert _is_openai_reasoning_model("luna") is True
     assert _is_openai_reasoning_model("gpt-4.1-mini") is False
     assert _is_openai_reasoning_model("my-solution-gpt41") is False
+
+
+async def test_llm_client_retries_transient_read_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    async def _fast_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise httpx.ReadTimeout("")
+        return httpx.Response(
+            200,
+            json={
+                "model": "gpt-6-luna",
+                "choices": [{"message": {"content": '{"action":"done"}'}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        azure_openai_api_key="az-key",
+        azure_openai_base_url="https://my-foundry.services.ai.azure.com/openai/v1",
+        azure_openai_model="gpt-6-luna",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        resp = await LLMClient(settings, http_client=http_client).chat_completion(
+            [{"role": "user", "content": "hi"}]
+        )
+    assert attempts["n"] == 2
+    assert resp.content == '{"action":"done"}'
+
+    # When all retries time out, raise a descriptive non-empty error message
+    def always_timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(always_timeout)) as http_client:
+        with pytest.raises(RuntimeError, match="ReadTimeout"):
+            await LLMClient(settings, http_client=http_client).chat_completion(
+                [{"role": "user", "content": "hi"}]
+            )
