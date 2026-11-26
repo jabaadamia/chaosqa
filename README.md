@@ -1,5 +1,8 @@
 # ChaosQA
 
+<img width="1440" height="819" alt="image" src="https://github.com/user-attachments/assets/2ade6a2b-b1d0-41d1-a0b7-273fc6e09322" />
+
+
 Autonomous QA and self-healing agent with deterministic Playwright verification.
 
 Point ChaosQA at any web app URL (and optionally its Git repository):
