@@ -14,6 +14,7 @@ class _RunChannel:
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     closed: bool = False
     task: asyncio.Task[Any] | None = None
+    exclusive_key: str | None = None
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -47,14 +48,28 @@ class RunEventBus:
             return self.create_channel(run_id)
         return self._channels[run_id].cancel_event
 
-    def register_task(self, run_id: str, task: asyncio.Task[Any]) -> None:
+    def register_task(
+        self,
+        run_id: str,
+        task: asyncio.Task[Any],
+        *,
+        exclusive_key: str | None = None,
+    ) -> None:
         if run_id not in self._channels:
             self.create_channel(run_id)
-        self._channels[run_id].task = task
+        channel = self._channels[run_id]
+        channel.task = task
+        channel.exclusive_key = exclusive_key
 
     def active_task_count(self) -> int:
         return sum(
             1 for ch in self._channels.values() if ch.task is not None and not ch.task.done()
+        )
+
+    def has_active_exclusive(self, key: str) -> bool:
+        return any(
+            ch.exclusive_key == key and ch.task is not None and not ch.task.done()
+            for ch in self._channels.values()
         )
 
     async def emit(self, run_id: str, event_type: str, payload: dict[str, Any]) -> None:

@@ -25,6 +25,7 @@ from sse_starlette.sse import EventSourceResponse
 from backend.app.agent.events import RunEventBus
 from backend.app.agent.graph import resume_agent_decision, run_agent
 from backend.app.agent.worktree import remove_worktree
+from backend.app.browser.runner import is_managed_demo_target
 from backend.app.config import Settings, get_settings
 from backend.app.db import DatabaseManager
 from backend.app.llm import LLMClient
@@ -332,11 +333,22 @@ def create_app(
         events = _get_events()
 
         if cfg.max_active_runs > 0 and events.active_task_count() >= cfg.max_active_runs:
+            unit = "run" if cfg.max_active_runs == 1 else "runs"
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=(
-                    f"Another QA run is already in progress (limit: {cfg.max_active_runs} active run). "
+                    f"Another QA run is already in progress (limit: {cfg.max_active_runs} active {unit}). "
                     "Wait for it to finish or stop it before starting a new run."
+                ),
+            )
+
+        is_demo = is_managed_demo_target(req.target_url, cfg.demo_target_port)
+        if is_demo and events.has_active_exclusive("demo_target"):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "Another Demo Storefront run is already in progress. "
+                    "Wait ~30s for it to finish, or test a custom Black-Box URL in parallel."
                 ),
             )
 
@@ -394,7 +406,11 @@ def create_app(
                 logger.exception("Unhandled error in background run %s", run_id)
 
         task = asyncio.create_task(_runner(), name=f"chaosqa-{run_id}")
-        events.register_task(run_id, task)
+        events.register_task(
+            run_id,
+            task,
+            exclusive_key="demo_target" if is_demo else None,
+        )
 
         return {
             "run_id": run_id,

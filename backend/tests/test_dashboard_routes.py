@@ -106,3 +106,35 @@ async def test_operational_guardrails_block_concurrent_runs_and_daily_cap() -> N
         )
         assert res2.status_code == 429
         assert "daily llm spend cap" in res2.json()["detail"].lower()
+
+    # 3. With max_active_runs > 1, a second demo_target run is blocked while external URLs are not
+    app3 = create_app(Settings(manage_demo_target=False, max_active_runs=3, max_daily_cost_usd=1.00))
+    events3 = RunEventBus()
+    demo_blocker = asyncio.create_task(asyncio.sleep(30))
+    events3.register_task("run_demo_active", demo_blocker, exclusive_key="demo_target")
+    app3.state.db = _StubDB(spend=1.25)
+    app3.state.events = events3
+
+    try:
+        transport3 = httpx.ASGITransport(app=app3)
+        async with httpx.AsyncClient(transport=transport3, base_url="http://test") as client:
+            res_demo = await client.post(
+                "/api/runs",
+                json={"target_url": "http://127.0.0.1:8081", "goal": "Test", "mode": "whitebox"},
+            )
+            assert res_demo.status_code == 429
+            assert "demo storefront" in res_demo.json()["detail"].lower()
+
+            # External Black-Box URL bypasses the demo_target lock (reaches daily spend check instead)
+            res_ext = await client.post(
+                "/api/runs",
+                json={"target_url": "https://example.com", "goal": "Audit", "mode": "blackbox"},
+            )
+            assert res_ext.status_code == 429
+            assert "daily llm spend cap" in res_ext.json()["detail"].lower()
+    finally:
+        demo_blocker.cancel()
+        try:
+            await demo_blocker
+        except asyncio.CancelledError:
+            pass
